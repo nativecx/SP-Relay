@@ -1,0 +1,41 @@
+name: Check SP-ModLoader
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Check public files
+        shell: pwsh
+        run: |
+          $files = git ls-files
+          $blocked = $files -match '(?i)\.(pck.*|dll|exe|gdc|pem|key|log|zip|7z|bak)$|(^|/)(\.godot|recovered|app_userdata|_tools|build|dist)/'
+          if ($blocked) { throw "Private or generated files found in the checkout" }
+          foreach ($doc in 'README.md','README.ru.md','LICENSE','CHANGELOG.md','SECURITY.md','CONTRIBUTING.md','THIRD_PARTY_NOTICES.md') {
+            if ($doc -notin $files) { throw "Missing $doc" }
+          }
+          git grep -I -q -E '([A-Za-z]:[\\/]Users[\\/]|7656119[0-9]{10})' -- .
+          if ($LASTEXITCODE -ne 1) { throw 'Check for profile paths or account IDs' }
+          exit 0
+      - name: Get Godot 4.8 stable
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'godot.zip'
+          $dir = Join-Path $env:RUNNER_TEMP 'godot'
+          Invoke-WebRequest 'https://github.com/godotengine/godot-builds/releases/download/4.8-stable/Godot_v4.8-stable_win64.exe.zip' -OutFile $archive
+          if ((Get-FileHash $archive).Hash -ne 'A7E86C1DCBF8A1846F5F26C3D35A2BDD222459B5FC74C52F13F4422941E38001') { throw 'Godot checksum mismatch' }
+          Expand-Archive -LiteralPath $archive -DestinationPath $dir
+          "GODOT=$dir/Godot_v4.8-stable_win64_console.exe" >> $env:GITHUB_ENV
+      - name: Run offline tests
+        shell: pwsh
+        run: |
+          ./scripts/test.ps1
+          ./scripts/build.ps1
+      - name: Smoke test the packaged Windows installer
+        shell: powershell
+        run: ./tests/setup.ps1

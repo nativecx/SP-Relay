@@ -1,0 +1,124 @@
+<Window xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        Title="SP Relay" Width="540" Height="500" WindowStyle="None" ResizeMode="NoResize"
+        WindowStartupLocation="CenterScreen" Background="#101012" Foreground="#F7F6F3"
+        FontFamily="Bahnschrift, Segoe UI" FontSize="14" UseLayoutRounding="True">
+    <Window.Resources>
+        <Style TargetType="Button">
+            <Setter Property="Background" Value="#202023"/>
+            <Setter Property="BorderBrush" Value="#48484C"/>
+            <Setter Property="Foreground" Value="#F5F5F4"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border Name="Face" Background="{TemplateBinding Background}" BorderThickness="1" CornerRadius="4"
+                                BorderBrush="{TemplateBinding BorderBrush}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Face" Property="BorderBrush" Value="White"/></Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Face" Property="BorderBrush" Value="White"/></Trigger>
+                            <Trigger Property="IsPressed" Value="True"><Setter TargetName="Face" Property="Opacity" Value="0.7"/></Trigger>
+                            <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Face" Property="Opacity" Value="0.44"/></Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}" x:Key="Flat">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderBrush" Value="Transparent"/>
+            <Setter Property="Width" Value="42"/>
+        </Style>
+        <Style TargetType="Border" x:Key="InputSurface">
+            <Setter Property="Background" Value="#1C1C20"/>
+            <Setter Property="CornerRadius" Value="4"/>
+        </Style>
+        <Style TargetType="TextBlock" x:Key="Field">
+            <Setter Property="FontFamily" Value="Segoe UI"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+            <Setter Property="Margin" Value="13,0"/>
+        </Style>
+    </Window.Resources>
+    <Viewbox>
+        <Border BorderBrush="#49494A" Background="#101012" BorderThickness="1" Width="540" Height="500">
+            <Grid>
+                <Grid.RowDefinitions><RowDefinition Height="46"/><RowDefinition/></Grid.RowDefinitions>
+                <DockPanel Background="#0A0A0B" Name="TitleBar">
+                    <Button DockPanel.Dock="Right" Name="Exit" Style="{StaticResource Flat}" AutomationProperties.Name="Close">
+                        <Path Stroke="#EBEBEE" StrokeThickness="1.4" Data="M0,0 L11,11 M11,0 L0,11"/>
+                    </Button>
+                    <Button DockPanel.Dock="Right" Name="Minimize" Style="{StaticResource Flat}" AutomationProperties.Name="Minimize">
+                        <Path Stroke="#EBEBEE" StrokeThickness="1.4" Data="M0,5 H12"/>
+                    </Button>
+                    <Button DockPanel.Dock="Right" Name="Lang" Style="{StaticResource Flat}" Width="50" FontSize="13">
+                        <TextBlock Name="LanguageLabel"/>
+                    </Button>
+                    <Image Name="TitleIcon" Width="22" Height="22" Margin="15,0,10,0"/>
+                    <TextBlock Name="Caption" VerticalAlignment="Center" FontSize="13" Foreground="#BCBCC0"/>
+                </DockPanel>
+                <Grid Grid.Row="1" Margin="30,24,30,24">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="91"/><RowDefinition Height="192"/>
+                        <RowDefinition Height="*"/><RowDefinition Height="48"/>
+                    </Grid.RowDefinitions>
+                    <StackPanel>
+                        <TextBlock Name="Heading" Text="SP Relay" FontSize="40" FontWeight="Bold"/>
+                        <TextBlock Name="Subtitle" Foreground="#BCBCC0" FontSize="15" Margin="1,6,0,0"/>
+                    </StackPanel>
+                    <StackPanel Grid.Row="1" Name="Choices">
+                        <DockPanel Height="22">
+                            <TextBlock DockPanel.Dock="Right" Name="Detected" Foreground="#A4D5B4" FontSize="13"/>
+                            <TextBlock Name="GameLabel" FontWeight="Bold"/>
+                        </DockPanel>
+                        <Border Style="{StaticResource InputSurface}" Height="46" Margin="0,4,0,25">
+                            <DockPanel>
+                                <Button DockPanel.Dock="Right" Name="GameBrowse" Style="{StaticResource Flat}" Width="48" Margin="4">
+                                    <Path Stroke="#DADAE0" StrokeThickness="1.5" Data="M0,15 V0 H7 L10,3 H19 V15 Z M0,6 H19"/>
+                                </Button>
+                                <TextBlock Name="GamePath" Style="{StaticResource Field}"/>
+                            </DockPanel>
+                        </Border>
+                        <DockPanel Height="22">
+                            <Button DockPanel.Dock="Right" Name="Reset" Style="{StaticResource Flat}" Width="156" FontSize="13" Foreground="#FF8981"/>
+                            <TextBlock Text="GDRE Tools" FontWeight="SemiBold"/>
+                        </DockPanel>
+                        <Border Style="{StaticResource InputSurface}" Height="46" Margin="0,4,0,0">
+                            <DockPanel>
+                                <Button DockPanel.Dock="Right" Name="ToolBrowse" Style="{StaticResource Flat}" Width="48" Margin="4">
+                                    <Path Stroke="#DADAE0" StrokeThickness="1.5" Data="M0,15 V0 H7 L10,3 H19 V15 Z M0,6 H19"/>
+                                </Button>
+                                <TextBlock Name="ToolPath" Style="{StaticResource Field}"/>
+                            </DockPanel>
+                        </Border>
+                    </StackPanel>
+                    <Grid Grid.Row="1" Name="Review" Visibility="Collapsed" Margin="0,0,0,12">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/><RowDefinition Height="*"/>
+                        </Grid.RowDefinitions>
+                        <TextBlock Name="ReviewTitle" FontWeight="Bold" FontSize="19"/>
+                        <TextBlock Grid.Row="1" Name="Target" TextWrapping="Wrap" FontFamily="Segoe UI" Margin="0,8,0,10" MaxHeight="38" TextTrimming="CharacterEllipsis"/>
+                        <TextBlock Grid.Row="2" Name="Summary" Foreground="#CACACE" TextWrapping="Wrap" FontSize="15" LineHeight="21"/>
+                        <TextBox Grid.Row="3" Name="Details" Visibility="Collapsed" Margin="0,10,0,0" Padding="8"
+                                 FontFamily="Segoe UI" FontSize="12" Foreground="#F7D6D1" Background="#19191C"
+                                 BorderBrush="#404046" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" IsReadOnly="True"/>
+                    </Grid>
+                    <Grid Grid.Row="2">
+                        <ProgressBar Name="Progress" Height="4" BorderThickness="0" VerticalAlignment="Top" Visibility="Collapsed" Foreground="#FF574C" Background="#353538"/>
+                        <TextBlock Name="Status" Margin="0,12" VerticalAlignment="Center" FontFamily="Segoe UI" TextWrapping="Wrap" Foreground="#C7C7CB"/>
+                    </Grid>
+                    <Grid Grid.Row="3">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="190"/><ColumnDefinition Width="14"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                        <Button Name="Secondary" Style="{StaticResource Flat}" Width="Auto" FontSize="15"/>
+                        <Button Name="Primary" Grid.Column="2" Background="#FA574A" BorderBrush="#FA574A" Foreground="#110E0F" FontSize="16" FontWeight="Bold">
+                            <TextBlock Name="ActionLabel"/>
+                        </Button>
+                    </Grid>
+                </Grid>
+            </Grid>
+        </Border>
+    </Viewbox>
+</Window>

@@ -1,0 +1,35 @@
+name: Bug report
+description: Report a reproducible problem in SP Relay
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: "For sensitive reports follow SECURITY.md. Remove account IDs and private paths. Do not upload game files, packs or raw logs."
+  - type: input
+    id: area
+    attributes:
+      label: Affected area
+      placeholder: "loader, installer or Local Freedom"
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: "OS and project revision. Game version, API version and GDRE version if installing."
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: Use a clean profile or an original minimal test case.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected and observed results
+      description: Include only the relevant redacted error lines.
+    validations:
+      required: true
