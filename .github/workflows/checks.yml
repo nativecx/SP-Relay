@@ -1,4 +1,4 @@
-name: Check SP-ModLoader
+name: Check SP-Relay
 on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read

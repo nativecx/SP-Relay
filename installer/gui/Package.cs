@@ -14,7 +14,7 @@ namespace SPSetup
         const string Url = "https://github.com/GDRETools/gdsdecomp/releases/download/v2.7.4/" + Archive;
         const string Digest = "AF24C563EEE501EFFB194D83595DE64696C32547B2246034DBFB891A24BFA0AD";
         static readonly string Cache = Path.Combine(Environment.GetEnvironmentVariable("LOCALAPPDATA") ??
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SP-ModLoader", Archive);
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SP-Relay", Archive);
 
         internal static bool Cached { get { return File.Exists(Cache); } }
 

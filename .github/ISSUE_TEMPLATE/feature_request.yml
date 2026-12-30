@@ -1,5 +1,5 @@
 name: Feature request
-description: Suggest a change to SP-ModLoader
+description: Suggest a change to SP-Relay
 title: "[Feature] "
 body:
   - type: textarea

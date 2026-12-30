@@ -2,7 +2,7 @@ param([string]$Godot = $env:GODOT)
 $ErrorActionPreference = 'Stop'
 if (!$Godot) { $Godot = 'godot' }
 $root = Split-Path -Parent $PSScriptRoot
-$profilePath = Join-Path ([IO.Path]::GetTempPath()) ('SP-ModLoader-' + [guid]::NewGuid().ToString('N'))
+$profilePath = Join-Path ([IO.Path]::GetTempPath()) ('SP-Relay-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $profilePath | Out-Null
 $oldApp = $env:APPDATA
 $oldLocal = $env:LOCALAPPDATA

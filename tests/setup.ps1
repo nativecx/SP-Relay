@@ -36,7 +36,7 @@ try {
     [IO.File]::WriteAllText($pck, 'synthetic fixture')
     [IO.File]::WriteAllText((Join-Path $game 'Standard_Procedures.exe'), 'synthetic fixture')
     $hash = (Get-FileHash -LiteralPath $pck).Hash
-    $cache = Join-Path $dir 'SP-ModLoader'
+    $cache = Join-Path $dir 'SP-Relay'
     New-Item -ItemType Directory -Path $cache | Out-Null
     [IO.File]::WriteAllText((Join-Path $cache 'GDRE_tools-v2.7.4-windows.zip'), 'corrupted archive')
     Assert-Rejected $false 'GDRE Tools SHA-256 mismatch'
