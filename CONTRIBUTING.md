@@ -1,4 +1,4 @@
-# Contributing to SP-ModLoader
+# Contributing to SP-Relay
 
 Start with [the setup guide](README.md). Keep changes focused and explain the user-visible behavior and how you tested it. Update both README languages when the workflow changes.
 
