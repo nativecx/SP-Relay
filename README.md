@@ -6,6 +6,8 @@
 
 An unofficial Windows mod loader for **Standard Procedures 1.0.9**. It supports user mods and character, item and emote packs.
 
+> **AI-assisted project:** all code and most of the documentation in this repository were written by AI under human direction, review and testing.
+
 **SP Studio (WIP)** is a separate project in development. This release excludes Studio and its live bridge.
 
 **Local Freedom 1.3.0** is the only included mod. Press **F9** for settings and **F10** to toggle third person. Try the face camera, field of view, crosshair, damage marker or FPS readout. Time scaling is for offline play and resets to 1.0 in online lobbies. **F2** opens the console and **F12** disables active mods.
