@@ -50,6 +50,14 @@ Place trusted scripts or folders with `mod.gd` under `%APPDATA%\Godot\app_userda
 
 The loader mounts `src/mods/` as `res://mods/`. See `mod_base.gd` for the mod interface and `mod_loader.gd` for the API 8 contract.
 
+## Diagnostics and updates (unreleased)
+
+Open **F9 → Diagnostics** to see why Relay skipped a mod. If Relay detects an unsupported game version or cannot identify it, it shows a warning and continues loading. Setup still requires Standard Procedures 1.0.10.
+
+**Export diagnostics** saves a text report in `%APPDATA%\Godot\app_userdata\Standard Procedures`. It includes versions, mod IDs and status, and error counts. Review it before sharing. Relay keeps the file local.
+
+**Update checks are off by default.** When you enable them, Relay asks GitHub for the latest release immediately and at each startup. Click the release link to open it in your browser. Downloads and installation are manual.
+
 ## Test and package from source
 
 All tests and fixtures live in `tests/` and stay out of the installer. The default command runs offline checks with the Godot 4.8 stable console executable.

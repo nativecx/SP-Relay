@@ -10,11 +10,15 @@ const ITEM_MENU: GDScript = preload("res://mods/mod_item_menu.gd")
 const CHAR_MENU: GDScript = preload("res://mods/mod_char_menu.gd")
 const Relay = preload("res://mods/core/relay_theme.gd")
 const Installer = preload("res://mods/core/zip_install.gd")
+const Diagnostics = preload("res://mods/core/diagnostics.gd")
 const PANEL_WIDTH: float = 492.0
 
 var _manager: VBoxContainer
 var _selector: OptionButton
 var _notice: Label
+var _status: Label
+var _diagnostics := preload("res://mods/core/diagnostics_page.gd").new()
+var _diagnostics_button: Button
 var _picker: FileDialog
 var _review: VBoxContainer
 var _summary: Label
@@ -260,6 +264,11 @@ static func sync_widget_choice(widgets: Dictionary, key: String, options: Array,
 
 func initialize(loader_node: Node) -> void:
 	loader = loader_node
+	_diagnostics.status_changed.connect(func(value: String, warning: bool):
+		_status.text = value
+		_status.add_theme_color_override("font_color", Relay.ERROR if warning else Relay.GREEN)
+		_status.visible = !value.is_empty())
+	_diagnostics.initialize(loader)
 
 func _ready() -> void:
 	layer = 128
@@ -306,6 +315,7 @@ func open() -> void:
 
 func close() -> void:
 	_cancel_install()
+	_show_diagnostics(false)
 	if _picker != null and _picker.visible:
 		_picker.hide()
 	_cancel_key_capture()
@@ -397,6 +407,7 @@ func _restore_game_hud() -> void:
 func refresh_loader_settings() -> void:
 	if hint_label != null and is_instance_valid(hint_label) and loader != null:
 		hint_label.text = "%s" % loader.get_panel_key_name()
+		_diagnostics.refresh_settings()
 
 func _patch_human_mouse_override(value: bool) -> void:
 	## The player node force-captures the mouse every physics frame while
@@ -490,6 +501,8 @@ func _build_shell() -> void:
 	var title := Relay.label("SP Relay", 22, Relay.TEXT, true)
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	header.add_child(title)
+	_diagnostics_button = Relay.button("Diagnostics", func(): _show_diagnostics(!_diagnostics.visible))
+	header.add_child(_diagnostics_button)
 	hint_label = Relay.label("", 13, Relay.DIM)
 	header.add_child(hint_label)
 	var exit := Relay.button("×", close)
@@ -515,6 +528,9 @@ func _build_shell() -> void:
 	_selector.item_selected.connect(func(index: int): tabs.current_tab = index)
 	actions.add_child(_selector)
 	actions.add_child(Relay.button("+  Install ZIP", _choose_zip, true))
+	_status = Relay.label("", 13)
+	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_manager.add_child(_status)
 	_notice = Relay.label("", 13)
 	_notice.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_notice.visible = false
@@ -539,6 +555,17 @@ func _build_shell() -> void:
 	footer.add_child(Relay.button("Mods folder", _show_folder))
 	footer.add_child(Relay.button("Reload all", _reload_all))
 	_build_review(outer)
+	_diagnostics.hide()
+	outer.add_child(_diagnostics)
+
+func _show_diagnostics(active: bool) -> void:
+	_cancel_key_capture()
+	_diagnostics.visible = active
+	_manager.visible = !active
+	_diagnostics_button.text = "Back to mods" if active else "Diagnostics"
+	if active:
+		_diagnostics.refresh_mods()
+		_diagnostics.scroll_vertical = 0
 
 func _build_review(outer: VBoxContainer) -> void:
 	_review = VBoxContainer.new()
@@ -573,7 +600,8 @@ func _message(value: String, failed := false) -> void:
 func _reload_all() -> void:
 	_cancel_key_capture()
 	loader.reload_mods()
-	_message("Reloaded %d mods." % loader.mods.size())
+	var issues := _diagnostics.refresh_mods()
+	_message("Reloaded %d mods." % loader.mods.size() if issues == 0 else "")
 
 func _choose_zip() -> void:
 	_cancel_key_capture()
@@ -602,12 +630,14 @@ func _preview_zip(path: String) -> void:
 	_pending_digest = info.digest
 	_summary.text = "%s\n%s\n%d file(s)   ·   %s unpacked" % [info.id, path.get_file(), info.count, String.humanize_size(info.total)]
 	_manager.hide()
+	_diagnostics_button.hide()
 	_review.show()
 
 func _cancel_install() -> void:
 	_pending_path = ""
 	_pending_digest = ""
 	_review.hide()
+	_diagnostics_button.show()
 	_manager.show()
 
 func _confirm_install() -> void:
@@ -623,7 +653,7 @@ func _confirm_install() -> void:
 	var id: String = result.id
 	loader.reload_mods()
 	if loader.get_mod(id) == null:
-		_message("Installed %s, but its script did not load. Check the console." % id, true)
+		_message("Installed. " + Diagnostics.load_failure(loader.get_dependency_plan(), id), true)
 		return
 	_select_after_reload = id
 	on_mods_changed()
@@ -636,6 +666,7 @@ func _confirm_install() -> void:
 func rebuild() -> void:
 	if tabs == null or loader == null:
 		return
+	_diagnostics.refresh_mods()
 	_cancel_key_capture()
 	var current := tabs.get_current_tab_control()
 	var keep := _select_after_reload
@@ -704,7 +735,7 @@ func _build_mod_page(mod) -> Control:
 	head.add_child(details)
 	head.add_child(Relay.button("Reload", func():
 		var ok: bool = loader.reload_mod(mod_id)
-		_message("Mod reloaded." if ok else "Reload failed. Check the console.", !ok)))
+		_message("Mod reloaded." if ok else Diagnostics.load_failure(loader.get_dependency_plan(), mod_id), !ok)))
 	page.add_child(Relay.divider())
 	var scroll := ScrollContainer.new()
 	scroll.name = "SettingsScroll"

@@ -33,6 +33,16 @@ func _fire_button_by_label(mod_id: String, label: String) -> void:
 			fire_button(mod_id, def.get("callback", Callable()))
 			return
 
+func _remove_dir_recursive_absolute(dir_path: String) -> void:
+	var dir: DirAccess = DirAccess.open(dir_path)
+	if dir == null:
+		return
+	for fname in dir.get_files():
+		DirAccess.remove_absolute(dir_path.path_join(fname))
+	for dname in dir.get_directories():
+		_remove_dir_recursive_absolute(dir_path.path_join(dname))
+	DirAccess.remove_absolute(dir_path)
+
 func _make_probe_mod(folder: String, body: String) -> void:
 	var dir_path: String = USER_DIR.path_join(folder)
 	DirAccess.make_dir_recursive_absolute(dir_path)
@@ -140,6 +150,7 @@ func _run_selftest() -> void:
 	await get_tree().process_frame
 	var tab_count: int = menu.tabs.get_tab_count()
 	report.append(["F9 overlay shows a tab per mod", tab_count == mods.size(), "tabs=%d" % tab_count])
+	await preload("res://tests/diagnostics_gameplay.gd").run(self, report)
 
 	# runtime Network patch: script swapped on the live autoload, state preserved, game source untouched
 	var net_script = Network.get_script()
@@ -797,11 +808,36 @@ func _run_selftest() -> void:
 		broken_file.store_string("extends Node\n")
 		broken_file.close()
 	var single_kept: bool = !reload_mod(probe_id) and is_mod_enabled(probe_id) and get_mod(probe_id) != null
+	var previous_plan := get_dependency_plan()
+	report.append(["reload explains a failed replacement", str(previous_plan.kept_previous.get(probe_id, "")).begins_with("Expected a ModBase script") and !previous_plan.rejected.has(probe_id), ""])
 	reload_mods()
 	await get_tree().process_frame
 	var all_kept: bool = is_mod_enabled(probe_id) and get_mod(probe_id) != null and get_mod_warnings(probe_id).has("reload failed: kept the previous version")
+	report.append(["reload all keeps the fallback reason", get_dependency_plan().kept_previous.has(probe_id) and run_console_command("mods").contains(probe_id + " kept its previous version"), ""])
 	_make_probe_mod(rl_probe_folder, probe_valid)
 	var fixed_ok: bool = reload_mod(probe_id) and is_mod_enabled(probe_id)
+	report.append(["fixed script clears the fallback reason", !get_dependency_plan().kept_previous.has(probe_id), ""])
+	var manifest := USER_DIR.path_join(rl_probe_folder).path_join("items.json")
+	var invalid := FileAccess.open(manifest, FileAccess.WRITE)
+	invalid.store_string("{}")
+	invalid.close()
+	var duplicate := USER_DIR.path_join("selftest_duplicate.gd")
+	_make_probe_mod("selftest_duplicate", probe_valid)
+	var extra := FileAccess.open(duplicate, FileAccess.WRITE)
+	extra.store_string("extends Node")
+	extra.close()
+	_make_probe_mod("selftest bad", probe_valid)
+	_make_probe_mod("selftest_wrong", "")
+	var wrong := FileAccess.open(USER_DIR.path_join("selftest_wrong/mod.gd"), FileAccess.WRITE)
+	wrong.store_string("extends Node")
+	wrong.close()
+	reload_mods()
+	var failures: Dictionary = get_dependency_plan().rejected
+	report.append(["invalid pack cannot reuse saved script", get_mod(probe_id) == null and str(failures.get(probe_id, "")).begins_with("invalid items.json"), ""])
+	report.append(["duplicate file and folder are skipped", get_mod("user_selftest_duplicate") == null and get_mod_reason("user_selftest_duplicate").begins_with("duplicate mod identifier"), ""])
+	report.append(["invalid ID and base class have separate reasons", get_mod_reason("user_selftest bad").begins_with("Invalid mod ID") and get_mod_reason("user_selftest_wrong").begins_with("Expected a ModBase script"), ""])
+	DirAccess.remove_absolute(duplicate)
+	for folder in ["selftest_duplicate", "selftest bad", "selftest_wrong"]: _remove_probe_mod(folder)
 	preload("res://tests/v3_selftest.gd").run(self, report)
 	_remove_probe_mod(rl_probe_folder)
 	reload_mods()

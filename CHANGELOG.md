@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Added **F9 → Diagnostics** with reasons for skipped mods and warnings that allow loading to continue on unknown or unsupported game versions.
+- Added local text reports with mod status and error counts. Review mod IDs before sharing a report.
+- Added optional GitHub release checks when enabled and at startup. Checks are off by default. The release link opens in your browser on request.
+- Moved console commands out of the loader and fixed parsing when a key or topic repeats earlier in a command.
+
 ## 1.0.1
 
 - Updated SP Relay for Standard Procedures 1.0.10. The public API remains at 8, and Local Freedom 1.3.0 is still the only bundled mod.

@@ -10,6 +10,7 @@ extends Node
 ## This script never calls Network.send or any RPC_.
 
 const API_VERSION: int = 8
+const BuildInfo = preload("res://mods/core/build_info.gd")
 const Dependencies = preload("res://mods/core/dependencies.gd")
 const Packages = preload("res://mods/core/packages.gd")
 const FEATURES = ["dependency_ranges", "hook_diagnostics", "startup_recovery", "peer_contracts", "profiling", "versioned_data", "package_validation"]
@@ -19,6 +20,8 @@ var _plan: Dictionary = {}
 var _costs: Dictionary = {}
 var _hook_timings: Dictionary = {}
 var _rejected: Dictionary = {}
+var _failed_scripts: Dictionary = {}  # Only these may use saved source on reload.
+var _kept_previous: Dictionary = {}
 var _peer_diagnostics := preload("res://mods/core/peer_diagnostics.gd").new()
 var _user_order := {}
 const BUILTIN_DIR: String = "res://mods"
@@ -152,7 +155,9 @@ var item_menu: CanvasLayer = null
 var tab_page: Control = null
 var main_menu_mods_button: Button = null
 var host_modded_checkbutton: CheckButton = null
-var loader_settings: Dictionary = {"quick_panel_key": KEY_F9, "auto_modded_tag": true, "panic_key": KEY_F12, "auto_disable_online_unsafe": true, "debug_console_key": KEY_F2}
+const DEFAULT_SETTINGS := {"quick_panel_key": KEY_F9, "auto_modded_tag": true, "panic_key": KEY_F12,
+	"auto_disable_online_unsafe": true, "debug_console_key": KEY_F2, "check_updates": false}
+var loader_settings: Dictionary = DEFAULT_SETTINGS.duplicate()
 var profiles: Dictionary = {}
 var capturing_key: bool = false
 var last_spawned_item_key: String = ""
@@ -225,6 +230,10 @@ var _auto_disabled_online: Dictionary = {}
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
+	var compatibility := BuildInfo.warning(BuildInfo.detected_game())
+	if !compatibility.is_empty():
+		push_warning("[ModLoader] " + compatibility)
+		log_activity("WARN", compatibility, false)
 	_install_autoload_patches()
 	DirAccess.make_dir_recursive_absolute(USER_DIR)
 	var startup := _recovery.begin_startup(OS.get_cmdline_user_args())
@@ -253,10 +262,7 @@ func _ready() -> void:
 	if SaveSystem != null and SaveSystem.has_signal("keybinds_updated"):
 		SaveSystem.keybinds_updated.connect(func(): _sync_console_input_guard.call_deferred())
 	_last_offline = Network.is_offline_lobby
-	for mod in mods:
-		var wanted: bool = bool(mod_enabled.get(mod.mod_id, mod.default_enabled))
-		mod_enabled.erase(mod.mod_id)
-		set_mod_enabled(mod.mod_id, wanted)
+	_enable_requested_mods()
 	_save_config()
 	if !_recovery.finish_startup(): push_warning(_recovery.get_status().marker_error)
 	_install_main_menu.call_deferred()
@@ -314,18 +320,17 @@ func _copy_dir_recursive_absolute(src_dir: String, dst_dir: String) -> bool:
 			return false
 	return true
 
-func _remove_dir_recursive_absolute(dir_path: String) -> void:
-	var dir: DirAccess = DirAccess.open(dir_path)
-	if dir == null:
-		return
-	for fname in dir.get_files():
-		DirAccess.remove_absolute(dir_path.path_join(fname))
-	for dname in dir.get_directories():
-		_remove_dir_recursive_absolute(dir_path.path_join(dname))
-	DirAccess.remove_absolute(dir_path)
+func _reject_mod(id: String, reason: String, script_error := false) -> void:
+	var errors := _failed_scripts if script_error else _rejected
+	errors[id] = reason
+	var message := "%s / %s" % [id, reason]
+	log_activity("WARN", message, false)
+	push_warning("[ModLoader] " + message)
 
 func _discover_mods() -> void:
 	_rejected.clear()
+	_failed_scripts.clear()
+	_kept_previous.clear()
 	mods.clear()
 	mod_reasons.clear()
 	mod_warnings.clear()
@@ -344,8 +349,8 @@ func _discover_mods() -> void:
 		file_names.sort()
 		for file_name in file_names:
 			if FileAccess.file_exists(dir_path.path_join(file_name.get_basename()).path_join("mod.gd")):
-				_rejected[("user_" if is_user else "") + file_name.get_basename()] = "duplicate mod identifier"
-				push_warning("[ModLoader] Duplicate mod " + file_name)
+				_reject_mod(("user_" if is_user else "") + file_name.get_basename(),
+					"duplicate mod identifier. Keep either %s or the matching folder." % file_name)
 				continue
 			var m = _load_mod(dir_path.path_join(file_name), file_name.get_basename(), is_user, dir_path)
 			if m != null:
@@ -361,10 +366,11 @@ func _discover_mods() -> void:
 			var fm = _load_mod(folder_path.path_join("mod.gd"), str(sub), is_user, folder_path)
 			if fm != null:
 				collected.append(fm)
-	# validate, then topologically sort by dependencies (order = tie-break / process priority)
+	_apply_mod_plan(collected)
+
+func _apply_mod_plan(collected: Array) -> void:
 	mods = _sort_mods(collected)
-	for i in mods.size():
-		var m = mods[i]
+	for m in mods:
 		_apply_process_order(m)
 		mod_reasons[m.mod_id] = str(_mod_validation.get(m.mod_id, ""))
 
@@ -385,27 +391,27 @@ func _load_mod(path: String, base_id: String, is_user: bool, mod_dir: String, sc
 	## script_override instantiates a known-good script (hot-reload fallback) instead of
 	## reading `path` again.
 	var owner_id := ("user_" if is_user else "") + base_id
-	if _rejected.has(owner_id) or !Dependencies.valid_id(owner_id) or (is_user and _recovery.is_safe_mode()): return null
+	if _rejected.has(owner_id) or (is_user and _recovery.is_safe_mode()): return null
+	if !Dependencies.valid_id(owner_id):
+		_reject_mod(owner_id, "Invalid mod ID. Shorten the name and use letters, digits, dots, hyphens or underscores.")
+		return null
 	if path == mod_dir.path_join("mod.gd"):
 		var check := Packages.folder(mod_dir)
 		if !check.ok:
-			_rejected[owner_id] = check.error
-			push_warning("[ModLoader] %s / %s" % [owner_id, check.error])
+			_reject_mod(owner_id, check.error + ". Repair or reinstall the mod folder.")
 			return null
 	_recovery.update_stage("load", owner_id)
 	var load_start := Time.get_ticks_usec()
 	var script = script_override if script_override != null else ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_IGNORE)
 	if script == null or !(script is GDScript) or !script.can_instantiate():
-		log_activity("WARN", "could not load mod script: %s" % path, false)
-		push_warning("[ModLoader] could not load mod script: %s" % path)
+		_reject_mod(owner_id, "Script failed to load. Check %s for errors or reinstall the mod." % path.get_file(), true)
 		return null
 	var mod = script.new()
 	if !(mod is Node) or !mod.has_method("add_toggle") or !mod.has_method("_on_enable") or !mod.has_method("_on_disable"):
-		push_warning("[ModLoader] %s does not extend res://mods/mod_base.gd â€” skipped." % path)
-		log_activity("WARN", "mod does not extend mod_base.gd: %s - skipped" % path, false)
+		_reject_mod(owner_id, "Expected a ModBase script. Extend res://mods/mod_base.gd in %s." % path.get_file(), true)
 		if mod is Node: mod.free()
 		return null
-	mod.mod_id = ("user_" if is_user else "") + base_id
+	mod.mod_id = owner_id
 	if mod.mod_name == "Unnamed mod":
 		mod.mod_name = base_id.capitalize()
 	if is_user and _user_order.has(mod.mod_id):
@@ -458,7 +464,8 @@ func _sort_mods(list: Array) -> Array:
 
 func get_dependency_plan() -> Dictionary:
 	var result := _plan.duplicate(true)
-	result["rejected"] = _rejected.duplicate()
+	result["rejected"] = _failed_scripts.merged(_rejected, true)
+	result["kept_previous"] = _kept_previous.duplicate()
 	return result
 
 func has_capability(feature: String) -> bool:
@@ -481,7 +488,7 @@ func _add_warning(mod_id: String, text: String) -> void:
 
 func get_mod_reason(mod_id: String) -> String:
 	## Why this mod is currently not running ("" when fine).
-	return str(mod_reasons.get(mod_id, ""))
+	return str(mod_reasons.get(mod_id, _rejected.get(mod_id, _failed_scripts.get(mod_id, ""))))
 
 func get_mod_warnings(mod_id: String) -> Array:
 	## Validation / developer notes for this mod.
@@ -1832,6 +1839,7 @@ func get_panel_key_name() -> String:
 func set_loader_setting(key: String, value) -> bool:
 	## Stores a loader setting. Returns false (and changes nothing) when a hotkey
 	## setting is not a real keycode or collides with another loader hotkey.
+	if key == "check_updates" and !(value is bool): return false
 	if key.ends_with("_key") and !_loader_key_change_ok(key, value):
 		return false
 	loader_settings[key] = value
@@ -1871,6 +1879,37 @@ func _apply_auto_modded_tag() -> void:
 
 # ---------------------------------------------------------------- reload + profiles
 
+func _enable_requested_mods() -> void:
+	for mod in mods:
+		var wanted: bool = bool(mod_enabled.get(mod.mod_id, mod.default_enabled))
+		mod_enabled.erase(mod.mod_id)
+		set_mod_enabled(mod.mod_id, wanted)
+
+func _reset_event_trackers() -> void:
+	_last_local_human_id = 0
+	_last_level_id = 0
+	_last_offline = Network.is_offline_lobby
+	_last_lobby_id_ev = Network.lobby_id
+	_last_host_id_ev = Network.get_host_member_id()
+	_last_phase = -1
+	_last_local_team = -1
+	_last_local_alive = true
+	_last_recent_hits = 0
+	_last_online_session = Network.lobby_id != 0 and !Network.is_offline_lobby
+
+func _restore_script(id: String, path: String, folder: String, source: String):
+	if !_failed_scripts.has(id) or _rejected.has(id) or !FileAccess.file_exists(path): return null
+	var previous := _script_from_source(source)
+	if previous == null: return null
+	var user := id.begins_with("user_")
+	var restored = _load_mod(path, id.trim_prefix("user_"), user, folder, previous)
+	if restored != null:
+		_kept_previous[id] = _failed_scripts[id]
+		_failed_scripts.erase(id)
+		_add_warning(id, "reload failed: kept the previous version")
+		log_activity("WARN", "%s kept its previous version" % id, false)
+	return restored
+
 func reload_mods() -> void:
 	## Hot reload: tears every mod down and re-reads all scripts from disk.
 	## Saved states, control values and loader settings are kept.
@@ -1900,43 +1939,15 @@ func reload_mods() -> void:
 	_auto_disabled.clear()
 	_discover_mods()
 	# a mod whose new script failed to load keeps running its previous script instead of vanishing
-	var kept_previous: Array = []
-	for old_id in old_scripts.keys():
-		if get_mod(str(old_id)) != null:
-			continue
-		var info: Dictionary = old_scripts[old_id]
-		var old_path: String = str(info.get("path", ""))
-		var old_script: GDScript = _script_from_source(str(info.get("source", "")))
-		if old_path.is_empty() or old_script == null or !FileAccess.file_exists(old_path):
-			continue
-		var is_user_id: bool = str(old_id).begins_with("user_")
-		var base_id: String = str(old_id).substr(5) if is_user_id else str(old_id)
-		var fallback = _load_mod(old_path, base_id, is_user_id, str(info.get("dir", "")), old_script)
-		if fallback != null:
-			mods.append(fallback)
-			kept_previous.append(str(old_id))
-			_add_warning(str(old_id), "reload failed: kept the previous version")
-			log_activity("WARN", "reload_mods: new script of '%s' failed to load - kept the previous version" % str(old_id), false)
-	if !kept_previous.is_empty():
-		mods = _sort_mods(mods)
-		for m in mods:
-			_apply_process_order(m)
-			mod_reasons[m.mod_id] = str(_mod_validation.get(m.mod_id, ""))
+	for id in _failed_scripts.keys():
+		if !old_scripts.has(id): continue
+		var info: Dictionary = old_scripts[id]
+		var fallback = _restore_script(id, info.path, info.dir, info.source)
+		if fallback != null: mods.append(fallback)
+	if !_kept_previous.is_empty(): _apply_mod_plan(mods)
 	# reset event trackers so fresh instances receive the current state again
-	_last_local_human_id = 0
-	_last_level_id = 0
-	_last_offline = Network.is_offline_lobby
-	_last_lobby_id_ev = Network.lobby_id
-	_last_host_id_ev = Network.get_host_member_id()
-	_last_phase = -1
-	_last_local_team = -1
-	_last_local_alive = true
-	_last_recent_hits = 0
-	_last_online_session = Network.lobby_id != 0 and !Network.is_offline_lobby
-	for mod in mods:
-		var wanted: bool = bool(mod_enabled.get(mod.mod_id, mod.default_enabled))
-		mod_enabled.erase(mod.mod_id)
-		set_mod_enabled(mod.mod_id, wanted)
+	_reset_event_trackers()
+	_enable_requested_mods()
 	_notify_mods_changed()
 	emit_event("mods_reloaded", [])
 	print("[ModLoader] mods reloaded from disk (%d)" % mods.size())
@@ -1977,25 +1988,13 @@ func reload_mod(mod_id: String) -> bool:
 	mod_logs.erase(mod_id)
 	mod_enabled.erase(mod_id)
 	# reset event trackers so the fresh instance receives current state again
-	_last_local_human_id = 0
-	_last_level_id = 0
-	_last_offline = Network.is_offline_lobby
-	_last_lobby_id_ev = Network.lobby_id
-	_last_host_id_ev = Network.get_host_member_id()
-	_last_phase = -1
-	_last_local_team = -1
-	_last_local_alive = true
-	_last_recent_hits = 0
-	_last_online_session = Network.lobby_id != 0 and !Network.is_offline_lobby
+	_reset_event_trackers()
 	_rejected.erase(mod_id)
+	_failed_scripts.erase(mod_id)
+	_kept_previous.erase(mod_id)
 	var new_mod = _load_mod(source_path, base_id, is_user, mod_dir)
-	var kept_previous: bool = false
-	if new_mod == null and FileAccess.file_exists(source_path):
-		# the new script failed to load: bring the previous version back instead of losing the mod
-		new_mod = _load_mod(source_path, base_id, is_user, mod_dir, _script_from_source(old_source))
-		if new_mod != null:
-			kept_previous = true
-			_add_warning(mod_id, "reload failed: kept the previous version")
+	if new_mod == null:
+		new_mod = _restore_script(mod_id, source_path, mod_dir, old_source)
 	if new_mod == null:
 		_disable_dependents(mod_id)
 		mods = _sort_mods(mods)
@@ -2003,8 +2002,7 @@ func reload_mod(mod_id: String) -> bool:
 		push_warning("[ModLoader] reload_mod failed for '%s' (%s)" % [mod_id, source_path])
 		_notify_mods_changed()
 		return false
-	if kept_previous:
-		log_activity("WARN", "reload_mod: new script of '%s' failed to load - kept the previous version" % mod_id, false)
+	var kept_previous := _kept_previous.has(mod_id)
 	mods.append(new_mod)
 	var previous_blocks := _mod_validation
 	mods = _sort_mods(mods)
@@ -2242,6 +2240,7 @@ func spawn_item_in_front(item_key: String, rot_y: float = -9999.0) -> String:
 	return spawn_mod_item(str(item_key), pos, yaw)
 
 func _load_config() -> void:
+	loader_settings["check_updates"] = false
 	var err: int = _config.load(CONFIG_PATH)
 	if err != OK:
 		_config.clear()
@@ -2328,18 +2327,19 @@ func _save_config() -> void:
 func _sanitize_loader_settings() -> void:
 	## Repairs hand-edited or corrupt [loader] entries: booleans stay booleans (0/1 accepted)
 	## and the three hotkeys stay real, distinct keycodes (KEY_NONE would match every key).
-	var defaults: Dictionary = {"quick_panel_key": KEY_F9, "panic_key": KEY_F12, "debug_console_key": KEY_F2, "auto_modded_tag": true, "auto_disable_online_unsafe": true}
+	# Only a literal boolean true grants permission to contact GitHub.
+	loader_settings["check_updates"] = is_same(loader_settings.get("check_updates"), true)
 	for key in ["auto_modded_tag", "auto_disable_online_unsafe"]:
 		var stored = loader_settings.get(key, true)
 		if stored is int or stored is float:
 			loader_settings[key] = stored != 0
 		elif !(stored is bool):
-			loader_settings[key] = defaults[key]
+			loader_settings[key] = DEFAULT_SETTINGS[key]
 	var hotkeys: Array[String] = ["quick_panel_key", "panic_key", "debug_console_key"]
 	for key in hotkeys:
-		var stored_key = loader_settings.get(key, defaults[key])
+		var stored_key = loader_settings.get(key, DEFAULT_SETTINGS[key])
 		if !(stored_key is int or stored_key is float) or int(stored_key) <= KEY_NONE:
-			loader_settings[key] = defaults[key]
+			loader_settings[key] = DEFAULT_SETTINGS[key]
 	for i in hotkeys.size():
 		var key: String = hotkeys[i]
 		var clash: bool = false
@@ -2347,7 +2347,7 @@ func _sanitize_loader_settings() -> void:
 			if int(loader_settings.get(hotkeys[j], KEY_NONE)) == int(loader_settings.get(key, KEY_NONE)):
 				clash = true
 		if clash:
-			loader_settings[key] = defaults[key]
+			loader_settings[key] = DEFAULT_SETTINGS[key]
 
 # ---------------------------------------------------------------- debug console + activity log
 
@@ -2868,490 +2868,11 @@ func get_debug_status_text() -> String:
 
 # ---------------------------------------------------------------- console command runner
 
+var _console_runner := preload("res://mods/core/console_commands.gd").new(self)
+
 func run_console_command(line: String) -> String:
-	## Runs one debug-console command. Returns the response text (also logged
-	## under CONSOLE). Safe to call from mods/tools.
-	var raw: String = line.strip_edges()
-	if raw.is_empty():
-		return ""
-	if !_hooks.is_empty() and _hooks.has("console_input"):
-		var cctx: Dictionary = _run_hook_ctx("console_input", {"name": "console_input", "args": [raw], "cancelled": false, "result": null, "mod_id": ""})
-		if bool(cctx.get("cancelled", false)):
-			var hooked_out: String = str(cctx.result) if cctx.get("result") != null else ""
-			if !hooked_out.is_empty():
-				log_activity("CONSOLE", "> " + raw, true)
-				log_activity("CONSOLE", hooked_out, false)
-			return hooked_out
-		var edited: Array = cctx.args
-		if edited.is_empty() or !(edited[0] is String):
-			return ""
-		raw = str(edited[0]).strip_edges()
-		if raw.is_empty():
-			return ""
-	var parts: PackedStringArray = raw.split(" ", false)
-	var cmd: String = str(parts[0]).to_lower()
-	var rest: Array = []
-	for i in range(1, parts.size()):
-		rest.append(str(parts[i]))
-	if cmd != "clear":
-		log_activity("CONSOLE", "> " + raw, true)
-	var out: String = _exec_console_command(cmd, rest, raw)
-	if !out.is_empty():
-		log_activity("CONSOLE", out, false)
-	return out
-
-func _exec_console_command(cmd: String, rest: Array, raw: String) -> String:
-	var modnet = get_node_or_null("/root/ModNet")
-	match cmd:
-		"help":
-			return _console_help_text()
-		"status":
-			return get_debug_status_text()
-		"mods":
-			if rest.is_empty():
-				return _cmd_mods_list()
-			var sub: String = str(rest[0]).to_lower()
-			if sub == "on" or sub == "off":
-				if rest.size() < 2:
-					return "usage: mods on|off <id>"
-				return _cmd_mods_toggle(str(rest[1]), sub == "on")
-			if sub == "reload":
-				if rest.size() < 2 or str(rest[1]).to_lower() == "all":
-					reload_mods()
-					return "reloaded all mods (%d)" % mods.size()
-				var rid: String = str(rest[1])
-				if reload_mod(rid):
-					return "reloaded mod '%s'" % rid
-				return "reload failed for '%s' (unknown mod or no source path)" % rid
-			return "usage: mods | mods on|off <id> | mods reload [id|all]"
-		"items":
-			return _cmd_items(rest, modnet)
-		"chars":
-			return _cmd_chars(rest)
-		"emotes":
-			return _cmd_emotes(rest)
-		"emote":
-			return _cmd_emote(rest)
-		"get":
-			if rest.is_empty():
-				return "usage: get <mod_id> [key]"
-			return _cmd_get(str(rest[0]), str(rest[1]) if rest.size() >= 2 else "")
-		"set":
-			if rest.size() < 3:
-				return "usage: set <mod_id> <key> <value>"
-			var mod_s: String = str(rest[0])
-			var key_s: String = str(rest[1])
-			var kpos: int = raw.find(key_s)
-			var value_part: String = raw.substr(kpos + key_s.length()).strip_edges() if kpos >= 0 else str(rest[2])
-			return _cmd_set(mod_s, key_s, value_part)
-		"events":
-			if !rest.is_empty() and str(rest[0]).to_lower() == "clear":
-				_event_counts.clear()
-				return "event counters cleared"
-			return "event counters:\n" + _format_event_counts()
-		"net":
-			return _cmd_net(modnet)
-		"patches":
-			if active_patches.is_empty():
-				return "no autoload patches active"
-			var pbits: PackedStringArray = PackedStringArray()
-			for k in active_patches.keys():
-				pbits.append("/root/%s <- %s" % [str(k), str(active_patches[k])])
-			return "\n".join(pbits)
-		"log":
-			var count: int = 30
-			if !rest.is_empty() and str(rest[0]).is_valid_int():
-				count = clampi(int(str(rest[0])), 1, ACTIVITY_LIMIT)
-			var entries: Array = get_activity_log(count)
-			if entries.is_empty():
-				return "(activity log is empty)"
-			var lout: PackedStringArray = PackedStringArray()
-			for e in entries:
-				lout.append("%s %-8s %s" % [str(e.get("time", "")), str(e.get("cat", "")), str(e.get("text", ""))])
-			return "\n".join(lout)
-		"clear":
-			clear_activity_log()
-			return ""
-		"echo":
-			var msg: String = raw.substr(4).strip_edges()
-			return msg if !msg.is_empty() else "(echo: nothing to echo)"
-		"publish":
-			if rest.is_empty():
-				return "usage: publish <topic> [payload]"
-			var topic: String = str(rest[0])
-			var tpos: int = raw.find(topic)
-			var payload: String = raw.substr(tpos + topic.length()).strip_edges() if tpos >= 0 else ""
-			var reached: int = publish(topic, null if payload.is_empty() else payload)
-			return "published '%s' -> %d subscriber(s)" % [topic, reached]
-		"panic":
-			var n: int = trigger_panic()
-			return "PANIC: disabled %d mod(s)" % n
-		"profiles":
-			var names: Array = get_profile_names()
-			if names.is_empty():
-				return "no profiles saved"
-			return "profiles: " + ", ".join(PackedStringArray(names))
-		"dump":
-			var fname: String = "user://modloader_console_dump.txt"
-			if !rest.is_empty():
-				fname = "user://modloader_console_dump_%s.txt" % _slug(str(rest[0]))
-			var ok: bool = _write_console_dump(fname)
-			return ("dumped to %s" % ProjectSettings.globalize_path(fname)) if ok else ("dump failed (could not write %s)" % fname)
-	# mod-defined commands (ModBase.register_console_command)
-	if _console_commands.has(cmd):
-		var cdef: Dictionary = _console_commands[cmd]
-		if !_mod_owner_active(str(cdef.get("owner", ""))):
-			return "'%s' is unavailable (owning mod '%s' is disabled)" % [cmd, str(cdef.get("owner", ""))]
-		var cargs: PackedStringArray = PackedStringArray()
-		for a in rest:
-			cargs.append(str(a))
-		var result = cdef.get("cb", Callable()).call(cargs)
-		return str(result) if result != null else ""
-	return "unknown command '%s' - type help" % cmd
-
-func _console_help_text() -> String:
-	var help_text: String = "commands:\n  help                        this list\n  status                      full debugger status (same as right pane)\n  mods                        list mods (on/off, reason, control count)\n  mods on|off <id>            enable / disable a mod\n  mods reload [id|all]        hot-reload one mod or all from disk\n  items                       list registered custom items (item packs)\n  items spawn <key> [x y z]   spawn a custom item (default: in front of you)\n  items remove <object_id>    remove a spawned item (synced)\n  items validate [key]        check registered item scene + backing files\n  items export <mod_id>       zip a mod pack to user://mod_exports/<mod_id>.zip\n  chars                       list registered custom characters (whole GLB models)\n  chars apply <key>           apply a custom character to your player (synced)\n  chars clear                 restore your vanilla character\n  chars validate [key]        check registered character models + bones\n  get <mod_id> [key]          show stored control values\n  set <mod_id> <key> <value>  set a control value (typed + clamped)\n  events [clear]              event counters / reset them\n  net                         ModNet state summary\n  patches                     active autoload patches\n  log [n]                     last n activity lines (default 30)\n  clear                       clear the activity feed\n  echo <text>                 print text back\n  publish <topic> [payload]   publish on the inter-mod bus\n  panic                       disable every active mod (same as panic key)\n  profiles                    list saved profiles\n  dump [name]                 write status + activity log to user://modloader_console_dump.txt"
-	var names: Array = _console_commands.keys()
-	if !names.is_empty():
-		names.sort()
-		help_text += "\nmod commands:"
-		for n in names:
-			var d: Dictionary = _console_commands[n]
-			help_text += "\n  %-27s %s%s" % [str(n), str(d.get("help", "")), "" if _mod_owner_active(str(d.get("owner", ""))) else "  (owner disabled)"]
-	return help_text
-
-func _cmd_items(rest: Array, modnet) -> String:
-	if rest.is_empty():
-		var all_items: Array = get_registered_items()
-		if all_items.is_empty():
-			return "(no custom items registered)"
-		var rows: PackedStringArray = PackedStringArray()
-		for it in all_items:
-			var sz = it.get("size", Vector3.ZERO)
-			rows.append("%s  '%s'  owner=%s  hash=%s  size=%.2fx%.2fx%.2f" % [str(it.get("key", "")), str(it.get("name", "")), str(it.get("owner", "")), str(it.get("hash", "")), float(sz.x), float(sz.y), float(sz.z)])
-		return "registered items (%d):\n%s" % [all_items.size(), "\n".join(rows)]
-	var sub: String = str(rest[0]).to_lower()
-	if sub == "spawn":
-		if rest.size() < 2:
-			return "usage: items spawn <mod_id:item_id> [x y z]"
-		var key: String = str(rest[1])
-		var pos: Vector3 = _console_spawn_point()
-		if rest.size() >= 5 and str(rest[2]).is_valid_float() and str(rest[3]).is_valid_float() and str(rest[4]).is_valid_float():
-			pos = Vector3(float(str(rest[2])), float(str(rest[3])), float(str(rest[4])))
-		var oid: String = spawn_mod_item(key, pos, _camera_yaw())
-		if oid.is_empty():
-			return "could not spawn '%s' (unknown item or refused)" % key
-		return "spawned '%s' as '%s' at %s" % [key, oid, str(pos)]
-	if sub == "remove":
-		if rest.size() < 2:
-			return "usage: items remove <object_id>"
-		var rid: String = str(rest[1])
-		var existed: bool = modnet != null and modnet.has_method("get_synced_object") and modnet.get_synced_object(rid) != null
-		remove_mod_item(rid)
-		return ("removed '%s'" % rid) if existed else ("no spawned object '%s'" % rid)
-	if sub == "validate":
-		var keys: Array = []
-		if rest.size() >= 2:
-			keys.append(str(rest[1]))
-		else:
-			for it in get_registered_items():
-				keys.append(str(it.get("key", "")))
-		if keys.is_empty():
-			return "(no custom items registered)"
-		var lines: PackedStringArray = PackedStringArray()
-		var bad: int = 0
-		for k in keys:
-			var v: Dictionary = validate_mod_item(str(k))
-			if bool(v.get("ok", false)):
-				lines.append("OK   %s  hash=%s" % [str(k), str(v.get("hash", ""))])
-			else:
-				bad += 1
-				lines.append("FAIL %s  %s" % [str(k), ", ".join(PackedStringArray(v.get("problems", [])))])
-		return "validated %d item(s), %d failed:\n%s" % [keys.size(), bad, "\n".join(lines)]
-	if sub == "export":
-		if rest.size() < 2:
-			return "usage: items export <mod_id> [dest.zip]"
-		var res: Dictionary = export_mod_pack(str(rest[1]), str(rest[2]) if rest.size() >= 3 else "")
-		if !bool(res.get("ok", false)):
-			return "export failed: %s" % str(res.get("error", "unknown error"))
-		return "exported %d file(s) to %s (%s)" % [int(res.get("files", 0)), str(res.get("path", "")), ProjectSettings.globalize_path(str(res.get("path", "")))]
-	return "usage: items | items spawn <key> [x y z] | items remove <object_id> | items validate [key] | items export <mod_id> [dest.zip]"
-
-func _cmd_chars(rest: Array) -> String:
-	if rest.is_empty():
-		var all_chars: Array = get_registered_characters()
-		if all_chars.is_empty():
-			return "(no custom characters registered)"
-		var active_key: String = get_active_character_key()
-		var rows: PackedStringArray = PackedStringArray()
-		for ch in all_chars:
-			var sz = ch.get("size", Vector3.ZERO)
-			rows.append("%s%s  '%s'  owner=%s  mode=%s  bone=%s  hash=%s  size=%.2fx%.2fx%.2f" % ["* " if str(ch.get("key", "")) == active_key else "  ", str(ch.get("key", "")), str(ch.get("name", "")), str(ch.get("owner", "")), str(ch.get("mode", "")), str(ch.get("attach_bone", "")), str(ch.get("hash", "")), float(sz.x), float(sz.y), float(sz.z)])
-		return "registered characters (%d, * = active):\n%s" % [all_chars.size(), "\n".join(rows)]
-	var sub: String = str(rest[0]).to_lower()
-	if sub == "validate":
-		var keys: Array = []
-		if rest.size() >= 2:
-			keys.append(str(rest[1]))
-		else:
-			for ch in get_registered_characters():
-				keys.append(str(ch.get("key", "")))
-		if keys.is_empty():
-			return "(no custom characters registered)"
-		var lines: PackedStringArray = PackedStringArray()
-		var bad: int = 0
-		for k in keys:
-			var v: Dictionary = validate_mod_character(str(k))
-			if bool(v.get("ok", false)):
-				lines.append("OK   %s  hash=%s" % [str(k), str(v.get("hash", ""))])
-			else:
-				bad += 1
-				lines.append("FAIL %s  %s" % [str(k), ", ".join(PackedStringArray(v.get("problems", [])))])
-		return "validated %d character(s), %d failed:\n%s" % [keys.size(), bad, "\n".join(lines)]
-	if sub == "apply":
-		if rest.size() < 2:
-			return "usage: chars apply <mod_id:char_id>"
-		var key: String = str(rest[1])
-		if apply_character(key, true):
-			return "applied character '%s'" % key
-		return "could not apply '%s' (unknown character or refused)" % key
-	if sub == "clear":
-		clear_character(true)
-		return "character cleared"
-	return "usage: chars | chars apply <key> | chars clear | chars validate [key]"
-
-func _cmd_emotes(rest: Array) -> String:
-	if rest.is_empty():
-		var all_e: Array = get_registered_emotes()
-		if all_e.is_empty():
-			return "(no emotes registered)"
-		var active_e: String = get_active_emote_key()
-		var rows_e: PackedStringArray = PackedStringArray()
-		for em in all_e:
-			rows_e.append("%s%s  '%s'  owner=%s  clip=%s  len=%.1fs  hash=%s" % ["* " if str(em.get("key", "")) == active_e else "  ", str(em.get("key", "")), str(em.get("name", "")), str(em.get("owner", "")), str(em.get("clip", "")), float(em.get("length", 0.0)), str(em.get("hash", ""))])
-		return "registered emotes (%d, * = active):\n%s" % [all_e.size(), "\n".join(rows_e)]
-	var sub_e: String = str(rest[0]).to_lower()
-	if sub_e == "validate":
-		var ekeys: Array = []
-		if rest.size() >= 2:
-			ekeys.append(str(rest[1]))
-		else:
-			for em in get_registered_emotes():
-				ekeys.append(str(em.get("key", "")))
-		if ekeys.is_empty():
-			return "(no emotes registered)"
-		var elines: PackedStringArray = PackedStringArray()
-		var ebad: int = 0
-		for k in ekeys:
-			var ev: Dictionary = validate_mod_emote(str(k))
-			if bool(ev.get("ok", false)):
-				elines.append("OK   %s  hash=%s" % [str(k), str(ev.get("hash", ""))])
-			else:
-				ebad += 1
-				elines.append("FAIL %s  %s" % [str(k), ", ".join(PackedStringArray(ev.get("problems", [])))])
-		return "validated %d emote(s), %d failed:\n%s" % [ekeys.size(), ebad, "\n".join(elines)]
-	if sub_e == "play":
-		if rest.size() < 2:
-			return "usage: emotes play <key>"
-		var epkey: String = _resolve_emote_key(str(rest[1]))
-		if play_emote(epkey, true):
-			return "playing emote '%s'" % epkey
-		return "could not play '%s' (unknown emote or no live character)" % str(rest[1])
-	if sub_e == "stop":
-		stop_emote(true)
-		return "emote stopped"
-	return "usage: emotes | emotes play <key> | emotes stop | emotes validate [key]"
-
-func _resolve_emote_key(raw_key: String) -> String:
-	## Exact registry key, or a short emote id / name matching one registered emote.
-	if MOD_EMOTES.has_key(raw_key):
-		return raw_key
-	var low: String = raw_key.to_lower()
-	for em in get_registered_emotes():
-		if str(em.get("emote_id", "")).to_lower() == low or str(em.get("name", "")).to_lower() == low:
-			return str(em.get("key", ""))
-	return raw_key
-
-func _cmd_emote(rest: Array) -> String:
-	if rest.is_empty():
-		return _cmd_emotes([])
-	var first: String = str(rest[0]).to_lower()
-	if first == "stop":
-		stop_emote(true)
-		return "emote stopped"
-	if first == "play" and rest.size() >= 2:
-		return _cmd_emotes(["play", str(rest[1])])
-	var ekey: String = _resolve_emote_key(str(rest[0]))
-	if play_emote(ekey, true):
-		return "playing emote '%s'" % ekey
-	return "could not play '%s' (unknown emote or no live character)" % str(rest[0])
-
-func _camera_yaw() -> float:
-	var cam: Camera3D = get_viewport().get_camera_3d() if is_inside_tree() else null
-	return cam.global_rotation.y if cam != null and is_instance_valid(cam) else 0.0
-
-func _console_spawn_point() -> Vector3:
-	var in_world: bool = Globals.main != null and is_instance_valid(Globals.main) and Globals.main.world != null
-	if in_world:
-		var human = Globals.get_human_by_id(Network.steam_id)
-		if human != null and is_instance_valid(human):
-			return human.global_position + Vector3(0.0, 1.1, 0.0) - human.global_transform.basis.z * 1.3
-		var player = Globals.get_player_by_id(Network.steam_id)
-		if player != null and player.camera != null and is_instance_valid(player.camera):
-			return player.camera.global_position - player.camera.global_transform.basis.z * 1.4
-	return Vector3.ZERO
-
-func _cmd_mods_list() -> String:
-	if mods.is_empty():
-		return "(no mods loaded)"
-	var lines: PackedStringArray = PackedStringArray()
-	for mod in mods:
-		var id: String = mod.mod_id
-		var state: String = "ON " if _active.has(id) else "off"
-		var reason: String = get_mod_reason(id)
-		var ctrl_n: int = mod_controls.get(id, []).size()
-		var line: String = "[%s] %s v%s (%s) controls=%d" % [state, id, str(mod.mod_version), str(mod.mod_name), ctrl_n]
-		if !reason.is_empty():
-			line += "  reason: " + reason
-		lines.append(line)
-	return "\n".join(lines)
-
-func _cmd_mods_toggle(id: String, want: bool) -> String:
-	if get_mod(id) == null:
-		return "unknown mod '%s'" % id
-	if want and _active.has(id):
-		return "'%s' is already enabled" % id
-	if !want and !_active.has(id):
-		return "'%s' is already disabled" % id
-	set_mod_enabled(id, want)
-	if want and !_active.has(id):
-		return "could not enable '%s': %s" % [id, get_mod_reason(id)]
-	return "'%s' %s" % [id, "enabled" if _active.has(id) else "disabled"]
-
-func _cmd_get(mod_id: String, key: String) -> String:
-	var mod = get_mod(mod_id)
-	if mod == null:
-		return "unknown mod '%s'" % mod_id
-	var state: Dictionary = mod_states.get(mod_id, {})
-	if !key.is_empty():
-		var def: Dictionary = find_control_def(mod_id, key)
-		if def.is_empty():
-			return "no control '%s' on '%s'" % [key, mod_id]
-		var val = state.get(key, def.get("default"))
-		return "%s.%s = %s (type=%s default=%s)" % [mod_id, key, _compact_value(val), str(def.get("type", "?")), _compact_value(def.get("default"))]
-	var lines: PackedStringArray = PackedStringArray()
-	lines.append("%s v%s (%s) active=%s" % [mod_id, str(mod.mod_version), str(mod.mod_name), str(_active.has(mod_id))])
-	for def2 in mod_controls.get(mod_id, []):
-		var d: Dictionary = def2
-		var k: String = str(d.get("key", ""))
-		var t: String = str(d.get("type", ""))
-		if t == "button":
-			lines.append("  [button] %s" % str(d.get("label", k)))
-		elif t in CONTROL_VALUE_TYPES:
-			lines.append("  %s = %s (default %s, type %s)" % [k, _compact_value(state.get(k, d.get("default"))), _compact_value(d.get("default")), t])
-	var settings: Dictionary = mod_settings.get(mod_id, {})
-	for sk in settings.keys():
-		lines.append("  setting %s = %s" % [str(sk), _compact_value(settings[sk])])
-	return "\n".join(lines)
-
-func _cmd_set(mod_id: String, key: String, raw_value: String) -> String:
-	var mod = get_mod(mod_id)
-	if mod == null:
-		return "unknown mod '%s'" % mod_id
-	var def: Dictionary = find_control_def(mod_id, key)
-	if def.is_empty():
-		return "no control '%s' on '%s'" % [key, mod_id]
-	var raw: String = raw_value.strip_edges()
-	var type: String = str(def.get("type", ""))
-	var value = raw
-	if type == "toggle":
-		var low: String = raw.to_lower()
-		if low in ["true", "1", "on", "yes"]:
-			value = true
-		elif low in ["false", "0", "off", "no"]:
-			value = false
-		else:
-			return "toggle expects true/false"
-	elif type == "choice" and !raw.is_valid_int():
-		var opts = def.get("options", [])
-		var found: int = -1
-		if opts is Array:
-			for i in opts.size():
-				if str(opts[i]).to_lower() == raw.to_lower():
-					found = i
-					break
-		if found < 0:
-			return "choice expects index 0..%d or option text; options=%s" % [maxi(0, opts.size() - 1) if opts is Array else 0, str(opts)]
-		value = found
-	elif type == "slider" and !raw.is_valid_float():
-		return "slider expects a number"
-	elif type == "keybind":
-		var kc: int = OS.find_keycode_from_string(raw)
-		if kc == KEY_NONE and !raw.is_valid_int():
-			return "keybind expects a key name (e.g. F8) or keycode int"
-		value = kc if kc != KEY_NONE else int(raw)
-	elif type == "text":
-		value = raw
-	set_value(mod_id, key, value)
-	var stored = mod_states.get(mod_id, {}).get(key, value)
-	return "%s.%s = %s" % [mod_id, key, _compact_value(stored)]
-
-func _format_event_counts() -> String:
-	if _event_counts.is_empty():
-		return "(no events emitted yet)"
-	var keys: Array = _event_counts.keys()
-	keys.sort()
-	var bits: PackedStringArray = PackedStringArray()
-	for k in keys:
-		bits.append("%s x%d" % [str(k), int(_event_counts[k])])
-	return "\n".join(bits)
-
-func _cmd_net(modnet) -> String:
-	if modnet == null:
-		return "ModNet autoload not present"
-	var lines: PackedStringArray = PackedStringArray()
-	var synced: Array = modnet.get_synced_peers() if modnet.has_method("get_synced_peers") else []
-	var peers: Array = modnet.get_peer_list() if modnet.has_method("get_peer_list") else []
-	lines.append("session: %s | test_mode: %s" % ["active" if bool(modnet.get("_had_session")) else "idle", str(bool(modnet.get("_test_mode")))])
-	lines.append("synced peers: %s" % (str(synced) if !synced.is_empty() else "none"))
-	for pr in peers:
-		var pd: Dictionary = pr
-		lines.append("  peer %d: %s | mods=%s | caps=%s" % [int(pd.get("id", 0)), "synced" if bool(pd.get("synced", false)) else "pending", str(pd.get("mods", [])), str(pd.get("caps", []))])
-	var cmds = modnet.get("_commands")
-	if cmds is Dictionary and !cmds.is_empty():
-		var ckeys: Array = cmds.keys()
-		ckeys.sort()
-		var cbits: PackedStringArray = PackedStringArray()
-		for ck in ckeys:
-			cbits.append(str(ck))
-		lines.append("commands: " + ", ".join(cbits))
-	var chans = modnet.get("_channels")
-	if chans is Dictionary and !chans.is_empty():
-		var kbits: PackedStringArray = PackedStringArray()
-		for ck in chans.keys():
-			kbits.append(str(ck))
-		lines.append("channels: " + ", ".join(kbits))
-	var prov = modnet.get("_snapshot_providers")
-	var cons = modnet.get("_snapshot_consumers")
-	var seen = modnet.get("_seen_order")
-	var rejected = modnet.get("_rejected_commands")
-	lines.append("snapshots: %d provider(s), %d consumer key(s)" % [prov.size() if prov is Dictionary else 0, cons.size() if cons is Dictionary else 0])
-	lines.append("seen messages: %d | rejected commands: %d" % [seen.size() if seen is Array else 0, int(rejected) if rejected != null else 0])
-	return "\n".join(lines)
-
-func _write_console_dump(path: String) -> bool:
-	var f: FileAccess = FileAccess.open(path, FileAccess.WRITE)
-	if f == null:
-		return false
-	f.store_line("ModLoader console dump - %s" % Time.get_datetime_string_from_system())
-	f.store_line("")
-	f.store_line(get_debug_status_text())
-	f.store_line("")
-	f.store_line("RECENT ACTIVITY (%d line(s))" % activity_log.size())
-	for entry in activity_log:
-		f.store_line("%s %-8s %s" % [str(entry.get("time", "")), str(entry.get("cat", "")), str(entry.get("text", ""))])
-	f.close()
-	return true
+	## Run a command and log its response under CONSOLE.
+	return _console_runner.run(line)
 
 # ---------------------------------------------------------------- API 8: hooks, ticks, engine access
 

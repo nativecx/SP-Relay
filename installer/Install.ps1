@@ -118,7 +118,9 @@ try {
         $rel = $file.FullName.Substring($mods.FullName.Length + 1).Replace('\','/')
         $files["mods/$rel"] = $file.FullName
     }
-    foreach ($required in 'mod_loader.gd','mod_net.gd','mod_base.gd','core/peer_diagnostics.gd','core/relay_theme.gd','core/zip_install.gd','local_freedom.gd') {
+    foreach ($required in 'mod_loader.gd','mod_net.gd','mod_base.gd','core/peer_diagnostics.gd','core/relay_theme.gd','core/zip_install.gd',
+        'core/build_info.gd','core/console_commands.gd','core/diagnostics.gd','core/diagnostics_page.gd',
+        'core/release_checker.gd','local_freedom.gd') {
         if (!$files.Contains("mods/$required")) { throw "Missing $required" }
     }
     $options = @("--pck-patch=$original","--output=$pending")
