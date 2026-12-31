@@ -18,6 +18,10 @@ var data_store := preload("res://mods/core/data_store.gd").new()
 var _recovery := preload("res://mods/core/recovery.gd").new()
 var _plan: Dictionary = {}
 var _costs: Dictionary = {}
+const PerformanceMonitor = preload("res://mods/core/performance.gd")
+var _monitor: PerformanceMonitor
+var _tick_list: Array = []
+var _physics_list: Array = []
 var _hook_timings: Dictionary = {}
 var _rejected: Dictionary = {}
 var _failed_scripts: Dictionary = {}  # Only these may use saved source on reload.
@@ -213,6 +217,7 @@ var _pause_entries: Array = []        # {"owner", "label", "callback"}
 var _pause_buttons: Array = []
 var _pause_menu_bound: Node = null
 var _config: ConfigFile = ConfigFile.new()
+var _config_due_ms := 0
 var _selftest: bool = false
 var _poll_events: bool = true
 var _last_local_human_id: int = 0
@@ -272,6 +277,7 @@ func _ready() -> void:
 	print("[ModLoader] ready â€” %d mod(s), user mods: %s, menu key F9" % [mods.size(), ProjectSettings.globalize_path(USER_DIR)])
 
 func _exit_tree() -> void:
+	_flush_config()
 	## Never leave the InputMap stripped if the loader leaves the tree with the console open.
 	_restore_game_actions()
 
@@ -460,6 +466,7 @@ func _sort_mods(list: Array) -> Array:
 			if !ordered.has(m):
 				_mod_validation[m.mod_id] = str(_plan.errors[0])
 				ordered.append(m)
+	_rebuild_tick_lists(ordered)
 	return ordered
 
 func get_dependency_plan() -> Dictionary:
@@ -618,9 +625,10 @@ func emit_event(event_name: String, args: Array = []) -> Dictionary:
 		if !_active.has(mod.mod_id):
 			continue
 		if mod.has_method("_dispatch_event"):
-			var sample_start := Time.get_ticks_usec()
+			var owner: String = mod.mod_id
+			var sample_start := _sample_start()
 			mod._dispatch_event(event_name, ev_args)
-			_sample(mod.mod_id, "event", sample_start)
+			_sample(owner, "event", sample_start)
 	return ctx
 
 func _format_event_args(args: Array) -> String:
@@ -1465,6 +1473,8 @@ func _physics_process(delta: float) -> void:
 		_run_hook_ctx("physics_frame", {"name": "physics_frame", "args": [delta], "cancelled": false, "result": null, "mod_id": ""})
 
 func _process(delta: float) -> void:
+	if _config_due_ms and Time.get_ticks_msec() >= _config_due_ms: _flush_config()
+	if _monitor != null: _monitor.next_frame(Time.get_ticks_usec())
 	# the input relay must stay the LAST child of the root to see every event first
 	if _input_relay != null and is_instance_valid(_input_relay):
 		var root_node: Node = get_tree().root
@@ -1612,7 +1622,11 @@ func set_value(mod_id: String, key: String, value) -> void:
 	mod_states[mod_id][key] = value
 	if !had_prev or prev_val != value:
 		log_activity("CTRL", "%s.%s = %s" % [mod_id, key, _compact_value(value)], false)
-	_save_config()
+		# Bound the delay from the first edit even during a continuous drag.
+		if def.get("type") in ["slider", "text", "color"]:
+			if !_config_due_ms: _config_due_ms = Time.get_ticks_msec() + 250
+		else:
+			_save_config()
 	_sync_widgets_control(mod_id, key, value)
 	var mod = get_mod(mod_id)
 	if mod == null or !_active.has(mod_id):
@@ -1651,6 +1665,8 @@ func _sync_widgets_choice(mod_id: String, key: String, options: Array, selected_
 		tab_page.sync_choice(mod_id, key, options, selected_index)
 
 func _notify_mods_changed() -> void:
+	# Start a fresh window when the set of instances being measured changes.
+	if _monitor != null: _monitor = PerformanceMonitor.new()
 	if menu != null:
 		menu.on_mods_changed()
 	if tab_page != null and is_instance_valid(tab_page):
@@ -1913,6 +1929,7 @@ func _restore_script(id: String, path: String, folder: String, source: String):
 func reload_mods() -> void:
 	## Hot reload: tears every mod down and re-reads all scripts from disk.
 	## Saved states, control values and loader settings are kept.
+	_flush_config()
 	capturing_key = false
 	log_activity("CORE", "reloading all mods from disk...", false)
 	_clear_all_mod_ui()
@@ -1957,6 +1974,7 @@ func reload_mod(mod_id: String) -> bool:
 	## Single-mod hot reload: tears down only this mod, re-reads its script from
 	## disk (CACHE_MODE_IGNORE), re-validates, re-sorts and re-enables it if it
 	## was enabled. Every other mod keeps running untouched. Logs for this mod are cleared.
+	_flush_config()
 	var old = get_mod(mod_id)
 	if old == null:
 		log_activity("WARN", "reload_mod: unknown mod '%s'" % mod_id, false)
@@ -2288,7 +2306,11 @@ func _load_config() -> void:
 	if _config.has_section("ui"):
 		last_spawned_item_key = str(_config.get_value("ui", "last_spawned_item", ""))
 
+func _flush_config() -> void:
+	if _config_due_ms: _save_config()
+
 func _save_config() -> void:
+	_config_due_ms = 0
 	_config.clear()
 	_config.set_value("meta", "version", CONFIG_VERSION)
 	for id in _user_order:
@@ -2907,14 +2929,45 @@ func _live_hooks(hook_name: String) -> Array:
 		_hooks.erase(hook_name)
 	return list
 
-func _sample(owner: String, kind: String, started: int) -> void:
+func _set_performance_monitor(active: bool) -> void:
+	if active == (_monitor != null): return
+	_monitor = PerformanceMonitor.new() if active else null
+
+func _performance_snapshot() -> Dictionary:
+	if _monitor == null: return {"frames": 0, "total_us": 0, "peak_us": 0, "mods": []}
+	var snapshot := _monitor.snapshot()
+	var hook_counts := {}
+	for hook_name in _hooks.keys():
+		for h in _live_hooks(hook_name):
+			hook_counts[h.owner] = hook_counts.get(h.owner, 0) + 1
+	var rows := []
+	for mod in mods:
+		var id: String = mod.mod_id
+		if !_active.has(id): continue
+		var row: Dictionary = snapshot.mods.get(id, {"total_us": 0, "peak_us": 0, "calls": 0, "slow": 0})
+		row.id = id
+		row.name = mod.mod_name
+		row.hooks = hook_counts.get(id, 0)
+		row.timers = _mod_timers[id].size() if _mod_timers.has(id) else 0
+		row.nodes = get_engine_nodes(id).size()
+		rows.append(row)
+	snapshot.mods = rows
+	return snapshot
+
+func _sample_start() -> int:
+	return _monitor.begin() if _monitor != null else Time.get_ticks_usec()
+
+func _sample(owner: String, kind: String, started: int) -> int:
 	var elapsed := Time.get_ticks_usec() - started
+	if _monitor != null and kind != "load" and kind != "enable": _monitor.finish(owner, elapsed)
 	if !_costs.has(owner): _costs[owner] = {}
-	var bucket: Dictionary = _costs[owner].get(kind, {"calls": 0, "total_us": 0, "max_us": 0})
+	var costs: Dictionary = _costs[owner]
+	if !costs.has(kind): costs[kind] = {"calls": 0, "total_us": 0, "max_us": 0}
+	var bucket: Dictionary = costs[kind]
 	bucket.calls += 1
 	bucket.total_us += elapsed
 	bucket.max_us = maxi(bucket.max_us, elapsed)
-	_costs[owner][kind] = bucket
+	return elapsed
 
 func _sample_hook(owner: String, hook: String, usec: int) -> void:
 	var key := owner + " / " + hook
@@ -3039,11 +3092,10 @@ func _run_hook_ctx(hook_name: String, ctx: Dictionary) -> Dictionary:
 			continue
 		var previous_args: Array = ctx.args
 		ctx["mod_id"] = str(h.get("owner", ""))
-		var started := Time.get_ticks_usec()
+		var started := _sample_start()
 		var prior_result = ctx.get("result")
 		var ret = cb.call(ctx)
-		_sample(h.owner, "hook", started)
-		_sample_hook(h.owner, hook_name, Time.get_ticks_usec() - started)
+		_sample_hook(h.owner, hook_name, _sample(h.owner, "hook", started))
 		if ret is Dictionary:
 			var r: Dictionary = ret
 			if r.get("args") is Array:
@@ -3064,22 +3116,42 @@ func _run_hook_ctx(hook_name: String, ctx: Dictionary) -> Dictionary:
 	ctx["mod_id"] = ""
 	return ctx
 
+func _rebuild_tick_lists(ordered: Array) -> void:
+	# Publish new arrays instead of mutating the ones a callback may be iterating.
+	var idle := []
+	var physics := []
+	for mod in ordered:
+		var script: Script = mod.get_script()
+		var base: Script = script
+		while base != null and base.resource_path != "res://mods/mod_base.gd":
+			base = base.get_base_script()
+		# Godot 4.8 lists each inherited declaration, including ModBase's two
+		# empty defaults. Count overrides in intermediate base classes as well.
+		var ticks := 0
+		var physics_ticks := 0
+		for method in script.get_script_method_list():
+			match method.name:
+				&"_on_tick": ticks += 1
+				&"_on_physics_tick": physics_ticks += 1
+		var defaults := 1 if base != null else 0
+		if ticks > defaults: idle.append(mod)
+		if physics_ticks > defaults: physics.append(mod)
+	_tick_list = idle
+	_physics_list = physics
+
 func _tick_mods(delta: float, physics: bool) -> void:
-	if mods.is_empty():
-		return
-	# A callback may reload a mod, which replaces its instance and reorders mods.
-	for mod in mods.duplicate():
+	var callbacks := _physics_list if physics else _tick_list
+	for mod in callbacks:
 		if !is_instance_valid(mod) or mod.is_queued_for_deletion() or !_active.has(mod.mod_id):
 			continue
+		var id: String = mod.mod_id
+		var sample_start := _sample_start()
 		if physics:
-			if mod.has_method("_on_physics_tick"):
-				var sample_start := Time.get_ticks_usec()
-				mod._on_physics_tick(delta)
-				_sample(mod.mod_id, "physics", sample_start)
-		elif mod.has_method("_on_tick"):
-			var sample_start := Time.get_ticks_usec()
+			mod._on_physics_tick(delta)
+			_sample(id, "physics", sample_start)
+		else:
 			mod._on_tick(delta)
-			_sample(mod.mod_id, "tick", sample_start)
+			_sample(id, "tick", sample_start)
 
 func add_engine_node(owner: String, node: Node, parent: Node = null, node_name: String = "") -> Node:
 	## API 8: adds a node you created to the live scene tree. parent defaults to the current
@@ -3201,6 +3273,7 @@ func cancel_mod_timer(mod_id: String, id: int) -> void:
 	for i in range(list.size() - 1, -1, -1):
 		if int(list[i].get("id", 0)) == id:
 			list.remove_at(i)
+	if list.is_empty(): _mod_timers.erase(mod_id)
 
 func cancel_mod_timers(mod_id: String, key: String = "") -> void:
 	if !_mod_timers.has(mod_id):
@@ -3212,6 +3285,7 @@ func cancel_mod_timers(mod_id: String, key: String = "") -> void:
 	for i in range(list.size() - 1, -1, -1):
 		if str(list[i].get("key", "")) == key:
 			list.remove_at(i)
+	if list.is_empty(): _mod_timers.erase(mod_id)
 
 func get_mod_timers(mod_id: String) -> Array:
 	return _mod_timers.get(mod_id, []).duplicate(true)
@@ -3237,7 +3311,7 @@ func _tick_timers() -> void:
 			else:
 				list.remove_at(i)
 			if cb.is_valid():
-				var sample_start := Time.get_ticks_usec()
+				var sample_start := _sample_start()
 				cb.call()
 				_sample(mod_id, "timer", sample_start)
 			# the callback may have replaced or cleared this mod's timer list
@@ -3245,6 +3319,8 @@ func _tick_timers() -> void:
 				break
 			if repeating:
 				i += 1
+		if list.is_empty() and is_same(_mod_timers.get(mod_id), list):
+			_mod_timers.erase(mod_id)
 
 func _keycode_of(event: InputEventKey) -> int:
 	return int(event.keycode) if int(event.keycode) != KEY_NONE else int(event.physical_keycode)
@@ -3313,9 +3389,10 @@ func _emit_mod_state_event(event_name: String, mod_id: String) -> void:
 		if mod.mod_id == mod_id or !_active.has(mod.mod_id):
 			continue
 		if mod.has_method("_dispatch_event"):
-			var sample_start := Time.get_ticks_usec()
+			var owner: String = mod.mod_id
+			var sample_start := _sample_start()
 			mod._dispatch_event(event_name, [mod_id])
-			_sample(mod.mod_id, "event", sample_start)
+			_sample(owner, "event", sample_start)
 
 func _mod_owner_active(owner: String) -> bool:
 	return owner.is_empty() or _active.has(owner)

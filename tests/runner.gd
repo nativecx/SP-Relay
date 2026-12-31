@@ -42,6 +42,7 @@ func _initialize() -> void:
 	results.append_array(preload("res://tests/diagnostics_test.gd").run())
 	results.append_array(preload("res://tests/console_commands_test.gd").run())
 	results.append_array(preload("res://tests/release_checker_test.gd").run())
+	results.append_array(preload("res://tests/performance_test.gd").run())
 	results.append({"name": "Only Local Freedom 1.3.0 is bundled", "passed": _bundle_ok()})
 	results.append({"name": "Generated emote rig and animation import", "passed": _clip_ok()})
 	var failed: int = 0

@@ -50,6 +50,12 @@ Place trusted scripts or folders with `mod.gd` under `%APPDATA%\Godot\app_userda
 
 The loader mounts `src/mods/` as `res://mods/`. See `mod_base.gd` for the mod interface and `mod_loader.gd` for the API 8 contract.
 
+## Quick panel (unreleased)
+
+**F9** uses the game's own theme. Choose **Mods** to change settings, reload a mod or review a ZIP before installation. Your selected mod stays open when you switch tabs.
+
+**Performance** shows recent callback time per frame for each active mod. Relay samples ticks, events, hooks and timers only while this tab is visible. The peak is the busiest frame in the sample. A slow call spent at least 2 ms in one callback, excluding nested callbacks. Rendering and direct Godot callbacks such as `_process` are outside this measurement.
+
 ## Diagnostics and updates (unreleased)
 
 Open **F9 → Diagnostics** to see why Relay skipped a mod. If Relay detects an unsupported game version or cannot identify it, it shows a warning and continues loading. Setup still requires Standard Procedures 1.0.10.

@@ -9,7 +9,24 @@ static func run(loader: Node, report: Array) -> void:
 	var check := func(label, ok, details := ""): report.append([label, ok, details])
 	var version := BuildInfo.detected_game()
 	check.call("runtime detects the supported game", version == BuildInfo.GAME and page._compatibility.is_empty(), version)
-	menu._diagnostics_button.pressed.emit()
+	var zip := preload("res://tests/zip_install_test.gd")
+	var path_preview := "user://panel_preview.zip"
+	var written := zip._write_zip(path_preview, {"panel_preview.gd": zip.SCRIPT})
+	menu._preview_zip(path_preview)
+	await loader.get_tree().process_frame
+	await loader.get_tree().process_frame
+	check.call("ZIP preview replaces tabs within the quick panel", written and menu._review.is_visible_in_tree()
+		and !menu._pages.visible and menu.root_panel.size.x <= menu.PANEL_WIDTH + 1 and menu._summary.text.contains("user_panel_preview"))
+	menu._cancel_install()
+	check.call("cancelling ZIP review restores Mods without installing", menu._manager.is_visible_in_tree()
+		and menu._pending_path.is_empty() and menu._pending_digest.is_empty() and !FileAccess.file_exists("user://mods/panel_preview.gd"))
+	DirAccess.remove_absolute(path_preview)
+	var key: Button = menu._widgets.local_freedom.tp_key.node
+	var original := key.text
+	key.pressed.emit()
+	var capturing: bool = loader.capturing_key
+	menu._pages.current_tab = page.get_index()
+	check.call("switching F9 tabs cancels key capture", capturing and !loader.capturing_key and key.text == original)
 	await loader.get_tree().process_frame
 	await loader.get_tree().process_frame
 	check.call("F9 opens Diagnostics within panel width", page.is_visible_in_tree() and !menu._manager.visible and menu.root_panel.size.x <= menu.PANEL_WIDTH + 1, str(menu.root_panel.size))
@@ -34,5 +51,5 @@ static func run(loader: Node, report: Array) -> void:
 	var exported: bool = page._folder.visible and FileAccess.file_exists(path) and FileAccess.get_file_as_string(path).contains("Detected game: " + version)
 	check.call("F9 exports a local report including the detected build", exported, page._saved.text)
 	if exported: DirAccess.remove_absolute(path)
-	menu._diagnostics_button.pressed.emit()
+	menu._pages.current_tab = 0
 	check.call("Back to mods preserves manager tabs", !page.visible and menu._manager.visible and menu.tabs.get_tab_count() == loader.mods.size())

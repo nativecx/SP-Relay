@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Matched the F9 quick panel to the Standard Procedures settings menu using the game's own theme, panels, buttons and sliders.
+- Added **F9 → Performance** to show recent callback timings, slow calls and active timers, hooks and nodes per mod.
+- Skipped empty mod tick handlers, removed expired timer lists and reduced repeated camera checks and FPS label updates in Local Freedom.
+- Grouped slider, text and color edits into 250 ms saves. Changes apply immediately and pending edits are saved when the panel closes, mods reload or the game exits normally.
 - Added **F9 → Diagnostics** with reasons for skipped mods and warnings that allow loading to continue on unknown or unsupported game versions.
 - Added local text reports with mod status and error counts. Review mod IDs before sharing a report.
 - Added optional GitHub release checks when enabled and at startup. Checks are off by default. The release link opens in your browser on request.

@@ -22,7 +22,7 @@ var _compatibility := ""
 var _issue_count := 0
 
 func _paragraph(value: String, color := Relay.DIM) -> Label:
-	var label := Relay.label(value, 14, color)
+	var label := Relay.label(value, 16, color)
 	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_body.add_child(label)
 	return label
@@ -38,25 +38,26 @@ func initialize(loader: Node) -> void:
 	_checker.changed.connect(_show_status)
 	var game := BuildInfo.detected_game()
 	_compatibility = BuildInfo.warning(game)
-	_body.add_child(Relay.label("Diagnostics", 21, Relay.TEXT, true))
+	_body.add_child(Relay.heading("Game version"))
 	_paragraph("SP Relay %s   ·   API %d" % [BuildInfo.RELAY, loader.get_api_version()])
 	if _compatibility.is_empty():
 		_paragraph("Standard Procedures %s is supported." % game, Relay.GREEN)
 	else:
 		_paragraph(_compatibility + " Check for a compatible Relay release before playing.", Relay.ERROR)
-	_body.add_child(Relay.divider())
-	_body.add_child(Relay.label("Bug reports", 16, Relay.TEXT, true))
+	_body.add_child(HSeparator.new())
+	_body.add_child(Relay.heading("Bug reports"))
 	_paragraph("Save versions, mod IDs, load status and error counts locally. Review the file before sharing it.")
 	var buttons := HBoxContainer.new()
 	buttons.add_theme_constant_override("separation", 8)
 	_body.add_child(buttons)
-	buttons.add_child(Relay.button("Export diagnostics", _export, true))
+	buttons.add_child(Relay.button("Export diagnostics", _export))
 	_folder = Relay.button("Open folder", _open_folder)
 	_folder.hide()
 	buttons.add_child(_folder)
 	_saved = _paragraph("")
 	_saved.hide()
-	_body.add_child(Relay.divider())
+	_body.add_child(HSeparator.new())
+	_updates.add_theme_font_size_override("font_size", 18)
 	_updates.text = "Check for Relay updates on GitHub"
 	_updates.toggled.connect(func(on: bool): _loader.set_loader_setting("check_updates", on))
 	_body.add_child(_updates)
@@ -64,8 +65,8 @@ func initialize(loader: Node) -> void:
 	_release = Relay.button("View release on GitHub", _open_release)
 	_release.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	_body.add_child(_release)
-	_body.add_child(Relay.divider())
-	_body.add_child(Relay.label("Mod loading", 16, Relay.TEXT, true))
+	_body.add_child(HSeparator.new())
+	_body.add_child(Relay.heading("Mod loading"))
 	_issues = _paragraph("")
 	refresh_mods()
 	refresh_settings()

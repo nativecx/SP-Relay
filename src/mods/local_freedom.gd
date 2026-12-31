@@ -58,6 +58,7 @@ var _time_scale_value: float = 1.0
 
 var _fps_layer: CanvasLayer = null
 var _fps_label: Label = null
+var _displayed_fps: int = -1
 
 var _crosshair_layer: CanvasLayer = null
 var _crosshair: CrosshairOverlay = null
@@ -139,6 +140,7 @@ func _ensure_fps_label() -> void:
 	_fps_layer.layer = 120
 	add_child(_fps_layer)
 	_fps_label = Label.new()
+	_displayed_fps = -1
 	_fps_label.position = Vector2(12, 10)
 	_fps_label.add_theme_color_override("font_color", Color(1, 1, 1, 0.9))
 	_fps_label.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.9))
@@ -250,6 +252,8 @@ func _update_demo_body_visibility() -> void:
 	## FBX placeholder (the white mannequin) also lives on that layer and would overlap
 	## the character, so hide it while either camera mode is active and restore it after.
 	var want_hide: bool = _tp_active or face_cam
+	if !want_hide and !_demo_body_hidden:
+		return
 	var human_l: Human = null
 	if Globals != null and Globals.main != null and is_instance_valid(Globals.main) and Globals.main.world != null and Globals.get_level() != null:
 		var p_l: Player = Globals.get_player_by_id(Network.steam_id)
@@ -374,7 +378,10 @@ func _process(delta: float) -> void:
 			loader.set_value_silent(mod_id, "time_scale", 1.0)
 	_apply_time_scale()
 	if _fps_label != null and is_instance_valid(_fps_label) and _fps_label.visible:
-		_fps_label.text = "%d FPS" % roundi(Engine.get_frames_per_second())
+		var fps := roundi(Engine.get_frames_per_second())
+		if fps != _displayed_fps:
+			_displayed_fps = fps
+			_fps_label.text = "%d FPS" % fps
 	if _marker_on:
 		_update_damage_marker()
 	if _fov_override:

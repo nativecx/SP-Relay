@@ -18,7 +18,8 @@ var _selector: OptionButton
 var _notice: Label
 var _status: Label
 var _diagnostics := preload("res://mods/core/diagnostics_page.gd").new()
-var _diagnostics_button: Button
+var _performance := preload("res://mods/core/performance_page.gd").new()
+var _pages := TabContainer.new()
 var _picker: FileDialog
 var _review: VBoxContainer
 var _summary: Label
@@ -68,7 +69,7 @@ static func build_control_row(loader_node: Node, mod_id: String, def: Dictionary
 			var lab: Label = Label.new()
 			lab.text = def.get("text", "")
 			lab.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-			lab.add_theme_font_size_override("font_size", 11)
+			lab.add_theme_font_size_override("font_size", 15 if font_size > 0 else 11)
 			lab.add_theme_color_override("font_color", COLOR_DIM)
 			return lab
 		"heading":
@@ -80,7 +81,7 @@ static func build_control_row(loader_node: Node, mod_id: String, def: Dictionary
 		"separator":
 			return HSeparator.new()
 		"button":
-			var btn: Button = Button.new()
+			var btn: Button = Relay.button("") if font_size > 0 else Button.new()
 			btn.text = str(def.get("label", "Button")).to_upper()
 			var cb: Callable = def.get("callback", Callable())
 			btn.pressed.connect(func(): loader_node.fire_button(mod_id, cb))
@@ -142,6 +143,7 @@ static func build_control_row(loader_node: Node, mod_id: String, def: Dictionary
 			row.add_child(lab)
 			var opt: OptionButton = OptionButton.new()
 			opt.custom_minimum_size = Vector2(180, 0)
+			opt.fit_to_longest_item = false
 			opt.clip_text = true
 			for option_text in def.get("options", []):
 				opt.add_item(str(option_text))
@@ -178,7 +180,7 @@ static func build_control_row(loader_node: Node, mod_id: String, def: Dictionary
 			if font_size > 0:
 				lab.add_theme_font_size_override("font_size", font_size)
 			row.add_child(lab)
-			var btn: Button = Button.new()
+			var btn: Button = Relay.button("") if font_size > 0 else Button.new()
 			btn.custom_minimum_size = Vector2(150, 0)
 			btn.text = OS.get_keycode_string(int(loader_node.get_value(mod_id, key, def.get("default", KEY_NONE))))
 			row.add_child(btn)
@@ -189,6 +191,7 @@ static func build_control_row(loader_node: Node, mod_id: String, def: Dictionary
 			var row_c: HBoxContainer = HBoxContainer.new()
 			var lab_c: Label = Label.new()
 			lab_c.text = def.get("label", key)
+			lab_c.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 			lab_c.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 			if font_size > 0:
 				lab_c.add_theme_font_size_override("font_size", font_size)
@@ -269,6 +272,7 @@ func initialize(loader_node: Node) -> void:
 		_status.add_theme_color_override("font_color", Relay.ERROR if warning else Relay.GREEN)
 		_status.visible = !value.is_empty())
 	_diagnostics.initialize(loader)
+	_performance.initialize(loader)
 
 func _ready() -> void:
 	layer = 128
@@ -304,7 +308,7 @@ func open() -> void:
 	is_open = true
 	visible = true
 	_message("")
-	hint_label.text = "%s" % loader.get_panel_key_name()
+	hint_label.text = "[%s]" % loader.get_panel_key_name()
 	_previous_mouse_mode = Input.mouse_mode
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	_patch_human_mouse_override(true)
@@ -315,7 +319,7 @@ func open() -> void:
 
 func close() -> void:
 	_cancel_install()
-	_show_diagnostics(false)
+	_pages.current_tab = 0
 	if _picker != null and _picker.visible:
 		_picker.hide()
 	_cancel_key_capture()
@@ -327,6 +331,7 @@ func close() -> void:
 		Input.mouse_mode = _previous_mouse_mode
 		_previous_mouse_mode = -1
 	if loader != null:
+		loader._flush_config()
 		loader.emit_event("mod_menu_closed", [])
 
 func _hide_game_hud() -> void:
@@ -406,7 +411,7 @@ func _restore_game_hud() -> void:
 
 func refresh_loader_settings() -> void:
 	if hint_label != null and is_instance_valid(hint_label) and loader != null:
-		hint_label.text = "%s" % loader.get_panel_key_name()
+		hint_label.text = "[%s]" % loader.get_panel_key_name()
 		_diagnostics.refresh_settings()
 
 func _patch_human_mouse_override(value: bool) -> void:
@@ -487,35 +492,45 @@ func _build_shell() -> void:
 	root_panel.offset_right = -20.0
 	root_panel.offset_top = 20.0
 	root_panel.offset_bottom = -20.0
-	root_panel.theme = Relay.create()
-	root_panel.add_theme_stylebox_override("panel", Relay.box(Relay.INK, Relay.LINE, 20, 16, 9))
+	root_panel.theme = THEME
+	# Keep the game world from showing through SP's translucent panel texture.
+	var backdrop := StyleBoxFlat.new()
+	backdrop.bg_color = Color.BLACK
+	root_panel.add_theme_stylebox_override("panel", backdrop)
 	add_child(root_panel)
+	var frame := PanelContainer.new()
+	var background := make_panel_style()
+	background.set_content_margin_all(16)
+	frame.add_theme_stylebox_override("panel", background)
+	root_panel.add_child(frame)
 	var outer := VBoxContainer.new()
-	outer.add_theme_constant_override("separation", 13)
-	root_panel.add_child(outer)
+	outer.add_theme_constant_override("separation", 8)
+	frame.add_child(outer)
 
 	var header := HBoxContainer.new()
-	header.add_theme_constant_override("separation", 10)
+	header.add_theme_constant_override("separation", 8)
 	outer.add_child(header)
-	header.add_child(Relay.logo())
-	var title := Relay.label("SP Relay", 22, Relay.TEXT, true)
+	var title := Label.new()
+	title.text = "SP RELAY"
+	title.label_settings = make_title_settings()
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	header.add_child(title)
-	_diagnostics_button = Relay.button("Diagnostics", func(): _show_diagnostics(!_diagnostics.visible))
-	header.add_child(_diagnostics_button)
-	hint_label = Relay.label("", 13, Relay.DIM)
+	hint_label = Relay.label("", 16, Relay.DIM)
 	header.add_child(hint_label)
-	var exit := Relay.button("×", close)
-	exit.flat = true
-	exit.add_theme_font_size_override("font_size", 20)
-	exit.tooltip_text = "Close panel"
-	header.add_child(exit)
-	outer.add_child(Relay.divider())
+	header.add_child(Relay.button("Close", close))
 
+	_pages.name = "Pages"
+	_pages.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_pages.tab_alignment = TabBar.ALIGNMENT_CENTER
+	_pages.add_theme_font_size_override("font_size", 20)
+	var inset := THEME.get_stylebox("panel", "Panel").duplicate() as StyleBox
+	inset.set_content_margin_all(8)
+	_pages.add_theme_stylebox_override("panel", inset)
+	outer.add_child(_pages)
 	_manager = VBoxContainer.new()
-	_manager.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	_manager.add_theme_constant_override("separation", 12)
-	outer.add_child(_manager)
+	_manager.name = "MODS"
+	_manager.add_theme_constant_override("separation", 8)
+	_pages.add_child(_manager)
 	var actions := HBoxContainer.new()
 	actions.add_theme_constant_override("separation", 10)
 	_manager.add_child(actions)
@@ -527,11 +542,11 @@ func _build_shell() -> void:
 	_selector.tooltip_text = "Choose an installed mod"
 	_selector.item_selected.connect(func(index: int): tabs.current_tab = index)
 	actions.add_child(_selector)
-	actions.add_child(Relay.button("+  Install ZIP", _choose_zip, true))
-	_status = Relay.label("", 13)
+	actions.add_child(Relay.button("Install ZIP", _choose_zip))
+	_status = Relay.label("", 16)
 	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_manager.add_child(_status)
-	_notice = Relay.label("", 13)
+	_notice = Relay.label("", 16)
 	_notice.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_notice.visible = false
 	_manager.add_child(_notice)
@@ -545,27 +560,26 @@ func _build_shell() -> void:
 		if index >= 0 and index < _selector.item_count:
 			_selector.select(index))
 	_manager.add_child(tabs)
-	_manager.add_child(Relay.divider())
+	_manager.add_child(HSeparator.new())
 	var footer := HBoxContainer.new()
 	footer.add_theme_constant_override("separation", 8)
 	_manager.add_child(footer)
-	footer_label = Relay.label("", 13, Relay.DIM)
+	footer_label = Relay.label("", 16, Relay.DIM)
+	footer_label.clip_text = true
 	footer_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	footer.add_child(footer_label)
 	footer.add_child(Relay.button("Mods folder", _show_folder))
 	footer.add_child(Relay.button("Reload all", _reload_all))
 	_build_review(outer)
-	_diagnostics.hide()
-	outer.add_child(_diagnostics)
-
-func _show_diagnostics(active: bool) -> void:
-	_cancel_key_capture()
-	_diagnostics.visible = active
-	_manager.visible = !active
-	_diagnostics_button.text = "Back to mods" if active else "Diagnostics"
-	if active:
-		_diagnostics.refresh_mods()
-		_diagnostics.scroll_vertical = 0
+	_performance.name = "PERFORMANCE"
+	_pages.add_child(_performance)
+	_diagnostics.name = "DIAGNOSTICS"
+	_pages.add_child(_diagnostics)
+	_pages.tab_changed.connect(func(index: int):
+		_cancel_key_capture()
+		if index == _diagnostics.get_index():
+			_diagnostics.refresh_mods()
+			_diagnostics.scroll_vertical = 0)
 
 func _build_review(outer: VBoxContainer) -> void:
 	_review = VBoxContainer.new()
@@ -573,7 +587,7 @@ func _build_review(outer: VBoxContainer) -> void:
 	_review.add_theme_constant_override("separation", 16)
 	_review.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	outer.add_child(_review)
-	_review.add_child(Relay.label("Install this mod?", 24, Relay.TEXT, true))
+	_review.add_child(Relay.heading("Install this mod?"))
 	_summary = Relay.label("", 15)
 	_summary.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_summary.max_lines_visible = 6
@@ -586,7 +600,7 @@ func _build_review(outer: VBoxContainer) -> void:
 	buttons.add_theme_constant_override("separation", 10)
 	_review.add_child(buttons)
 	buttons.add_child(Relay.button("Cancel", _cancel_install))
-	buttons.add_child(Relay.button("Install and reload", _confirm_install, true))
+	buttons.add_child(Relay.button("Install and reload", _confirm_install))
 
 func _show_folder() -> void:
 	if DirAccess.make_dir_recursive_absolute(loader.USER_DIR) != OK or OS.shell_open(ProjectSettings.globalize_path(loader.USER_DIR)) != OK:
@@ -629,16 +643,14 @@ func _preview_zip(path: String) -> void:
 	_pending_path = path
 	_pending_digest = info.digest
 	_summary.text = "%s\n%s\n%d file(s)   ·   %s unpacked" % [info.id, path.get_file(), info.count, String.humanize_size(info.total)]
-	_manager.hide()
-	_diagnostics_button.hide()
+	_pages.hide()
 	_review.show()
 
 func _cancel_install() -> void:
 	_pending_path = ""
 	_pending_digest = ""
 	_review.hide()
-	_diagnostics_button.show()
-	_manager.show()
+	_pages.show()
 
 func _confirm_install() -> void:
 	if !is_open or _pending_path.is_empty():
@@ -704,7 +716,7 @@ func rebuild() -> void:
 	else:
 		tabs.current_tab = selected
 		_selector.select(selected)
-	footer_label.text = "%d / %d enabled" % [enabled_count, loader.mods.size()]
+	footer_label.text = "%d/%d enabled" % [enabled_count, loader.mods.size()]
 
 func _build_mod_page(mod) -> Control:
 	var mod_id: String = mod.mod_id
@@ -721,22 +733,22 @@ func _build_mod_page(mod) -> Control:
 	page.add_child(head)
 	var toggle := CheckButton.new()
 	toggle.text = "Enabled" if enabled else "Disabled"
+	toggle.add_theme_font_size_override("font_size", 18)
 	toggle.button_pressed = enabled
 	toggle.toggled.connect(func(on: bool): loader.set_mod_enabled(mod_id, on))
 	head.add_child(toggle)
-	var author := Relay.label("v%s  ·  %s" % [mod.mod_version, mod.mod_author], 13, Relay.DIM)
+	var author := Relay.label("v%s  ·  %s" % [mod.mod_version, mod.mod_author], 15, Relay.DIM)
+	author.tooltip_text = author.text
 	author.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	author.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	head.add_child(author)
-	var details := Button.new()
-	details.text = "Details"
-	details.flat = true
+	var details := Relay.button("Details")
 	details.toggle_mode = true
 	head.add_child(details)
 	head.add_child(Relay.button("Reload", func():
 		var ok: bool = loader.reload_mod(mod_id)
 		_message("Mod reloaded." if ok else Diagnostics.load_failure(loader.get_dependency_plan(), mod_id), !ok)))
-	page.add_child(Relay.divider())
+	page.add_child(HSeparator.new())
 	var scroll := ScrollContainer.new()
 	scroll.name = "SettingsScroll"
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -751,15 +763,17 @@ func _build_mod_page(mod) -> Control:
 	about.add_theme_constant_override("separation", 8)
 	about.visible = !enabled
 	details.button_pressed = about.visible
+	if about.visible: details.text = "HIDE"
 	details.toggled.connect(func(show_details: bool):
+		details.text = "HIDE" if show_details else "DETAILS"
 		about.visible = show_details
 		scroll.scroll_vertical = 0)
 	body.add_child(about)
-	var desc := Relay.label(mod.mod_description, 14, Relay.DIM)
+	var desc := Relay.label(mod.mod_description, 16, Relay.DIM)
 	desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	desc.visible = !desc.text.is_empty()
 	about.add_child(desc)
-	about.add_child(Relay.label("Activity", 14, Relay.TEXT, true))
+	about.add_child(Relay.heading("Activity"))
 	var log_label := Relay.label(loader.get_log_display(mod_id), 13, Relay.GREEN)
 	log_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	about.add_child(log_label)
@@ -774,12 +788,12 @@ func _build_mod_page(mod) -> Control:
 		body.add_child(warning)
 
 	var controls := VBoxContainer.new()
-	controls.add_theme_constant_override("separation", 12)
+	controls.add_theme_constant_override("separation", 14)
 	if !enabled:
 		controls.modulate = Color(1, 1, 1, 0.45)
 	body.add_child(controls)
 	for def: Dictionary in loader.mod_controls.get(mod_id, []):
-		var row: Control = build_control_row(loader, mod_id, def, widgets, _begin_key_capture, 14)
+		var row: Control = build_control_row(loader, mod_id, def, widgets, _begin_key_capture, 18)
 		if row:
 			controls.add_child(row)
 		if def.get("type", "") in loader.CONTROL_VALUE_TYPES and widgets.has(def.get("key", "")):
