@@ -4,7 +4,7 @@
 
 [Download SP Relay](https://github.com/nativecx/SP-Relay/releases/latest) · [Русский](README.ru.md) · [Changes](CHANGELOG.md) · [Contributing](CONTRIBUTING.md)
 
-SP Relay **1.0.1** is an unofficial Windows mod loader for **Standard Procedures 1.0.10** only. It supports user mods and character, item and emote packs.
+SP Relay **1.0.2** is an unofficial Windows mod loader for **Standard Procedures 1.0.10** only. It supports user mods and character, item and emote packs.
 
 > **AI-assisted project:** all code and most of the documentation in this repository were written by AI under human direction, review and testing.
 
@@ -25,7 +25,7 @@ The setup executable is unsigned, so Windows may display a SmartScreen warning. 
 
 ## Upgrade from Standard Procedures 1.0.9
 
-Let Steam finish updating the game to **1.0.10**. Leave the old backup and install record beside the PCK. Close the game, open SP Relay **1.0.1** Setup and select **Install**. If you prefer PowerShell, run the install command below without `-Restore` instead.
+Let Steam finish updating the game to **1.0.10**. Leave the old backup and install record beside the PCK. Close the game, open SP Relay **1.0.2** Setup and select **Install**. If you prefer PowerShell, run the install command below without `-Restore` instead.
 
 Once Setup verifies the 1.0.9 backup against its record and recognizes a clean 1.0.10 game, it keeps the old pair in a new `SP-Relay-backup-1.0.9-<id>` folder beside the PCK. It creates a fresh backup and record for 1.0.10. Future restores use this new backup.
 
@@ -50,13 +50,13 @@ Place trusted scripts or folders with `mod.gd` under `%APPDATA%\Godot\app_userda
 
 The loader mounts `src/mods/` as `res://mods/`. See `mod_base.gd` for the mod interface and `mod_loader.gd` for the API 8 contract.
 
-## Quick panel (unreleased)
+## Quick panel
 
 **F9** uses the game's own theme. Choose **Mods** to change settings, reload a mod or review a ZIP before installation. Your selected mod stays open when you switch tabs.
 
 **Performance** shows recent callback time per frame for each active mod. Relay samples ticks, events, hooks and timers only while this tab is visible. The peak is the busiest frame in the sample. A slow call spent at least 2 ms in one callback, excluding nested callbacks. Rendering and direct Godot callbacks such as `_process` are outside this measurement.
 
-## Diagnostics and updates (unreleased)
+## Diagnostics and updates
 
 Open **F9 → Diagnostics** to see why Relay skipped a mod. If Relay detects an unsupported game version or cannot identify it, it shows a warning and continues loading. Setup still requires Standard Procedures 1.0.10.
 

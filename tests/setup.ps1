@@ -2,7 +2,7 @@
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $assembly = [Reflection.Assembly]::LoadFile((Join-Path $root 'dist/SP-Relay-Setup.exe'))
-if ($assembly.GetName().Version -ne [version]'1.0.1.0') { throw 'Unexpected SP Relay setup version.' }
+if ($assembly.GetName().Version -ne [version]'1.0.2.0') { throw 'Unexpected SP Relay setup version.' }
 $resources = $assembly.GetManifestResourceNames() | Sort-Object
 if (($resources -join ',') -ne 'payload.zip,Setup.ico,Setup.xaml') {
     throw 'Setup has unexpected embedded resources.'
@@ -76,7 +76,7 @@ try {
         if (!$button.IsEnabled -or $window.FindName('Secondary').IsEnabled) { throw 'Unexpected actions for an unmodified game.' }
         $install = $window.FindName('ActionLabel').Text
         $original = $window.FindName('Caption').Text
-        if ($original -notlike '*1.0.1*') { throw 'Missing release version in setup title bar.' }
+        if ($original -notlike '*1.0.2*') { throw 'Missing release version in setup title bar.' }
         $click = [System.Windows.RoutedEventArgs]::new([System.Windows.Controls.Button]::ClickEvent)
         $window.FindName('Lang').RaiseEvent($click)
         if ($original -eq $window.FindName('Caption').Text) { throw 'Language toggle did not update the caption.' }

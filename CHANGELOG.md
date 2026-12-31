@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.0.2
 
 - Matched the F9 quick panel to the Standard Procedures settings menu using the game's own theme, panels, buttons and sliders.
 - Added **F9 → Performance** to show recent callback timings, slow calls and active timers, hooks and nodes per mod.

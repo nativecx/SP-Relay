@@ -1,6 +1,6 @@
 extends RefCounted
 
-const RELAY := "1.0.1"
+const RELAY := "1.0.2"
 const GAME := "1.0.10"
 const Versions = preload("res://mods/core/dependencies.gd")
 
