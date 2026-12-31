@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.0.1
+
+- Updated SP Relay for Standard Procedures 1.0.10. The public API remains at 8, and Local Freedom 1.3.0 is still the only bundled mod.
+- Setup checks both the game executable and the package version. When Steam replaces a managed 1.0.9 installation with the recognized 1.0.10 build, **Install** archives the verified old backup and record before making the new pair. **Restore game** refuses mismatched files.
+- Relay now uses the game's packet receivers and member cleanup so the new host forwarding path works with the loader active.
+- Local Freedom keeps menus and lobbies at normal speed, resumes the selected speed in offline levels and resets the slider in online play.
+
+### Game changes relevant to mods
+
+The Windows game packages differ in nine scripts and two scenes. The update adds a host icon to lobby player badges. Failed direct connections can use the host until peers reconnect. Leaving a lobby clears the network pause state. Skeleton updates are slightly less frequent beyond 16 and 32 units.
+
+The game resets speed and audio pitch when entering a lobby or leaving a level. Arrests now require a handcuffs reference, and players cannot uncuff themselves or swap hands mid-throw. Wallet interactions reject non-valuables in the other hand. Wallet and duffel cash interactions now impose input delays of 1.0 and 0.8 seconds respectively.
+
+Mods that call the old Human methods `RPC_loot` or `RPC_toggle_flashlight` should be updated. Both methods were removed in 1.0.10. Relay itself calls neither.
+
 ## 1.0.0
 
 - Prepared the API 8 loader as an independent source project targeting Standard Procedures 1.0.9.

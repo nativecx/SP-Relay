@@ -6,12 +6,10 @@ extends "res://tools/autoload/globals.gd"
 ## instance's state across. Overrides below then take effect for every caller.
 ##
 ## Suspicion / auto-ban isolation:
-##  - Every Globals.add_suspicion() call site in vanilla (8 in multiplayer/network.gd,
-##    12 in the spawner RPC guards) funnels through the override below, so the strike
+##  - Vanilla network and spawner checks call Globals.add_suspicion(), so the strike
 ##    accounting is isolated at one chokepoint:
 ##      * only a sender who is still in lobby_members, verified and not kicked can earn
-##        a strike (packets from someone who just left / was kicked / never passed entry
-##        are already dropped in patch_network.gd; this is the second gate);
+##        a strike, including when queued packets arrive after a departure;
 ##      * strikes for anyone no longer in lobby_members are pruned, so suspicion is
 ##        per-session (vanilla kept suspicious_members for the whole host process);
 ##      * the vanilla threshold (8) and RPC_autoban broadcast are kept, so a genuine

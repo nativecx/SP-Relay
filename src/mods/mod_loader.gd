@@ -4126,8 +4126,8 @@ func _run_selftest() -> void:
 	for net_line in net_src.split("\n"):
 		if !net_line.strip_edges().begins_with("#"):
 			net_code += net_line + "\n"
-	var net_no_flood_ban: bool = net_code.contains("func read_direct_display") and net_code.contains("func read_messages") and net_code.contains("Steam.closeSessionWithUser(change_id)") and !net_code.contains("add_suspicion")
-	report.append(["Network patch drops stale/unverified display + RPC traffic silently (no false auto-ban)", net_no_flood_ban, "overrides=%s close_session=%s add_suspicion=%s" % [str(net_code.contains("func read_direct_display") and net_code.contains("func read_messages")), str(net_code.contains("Steam.closeSessionWithUser(change_id)")), str(net_code.contains("add_suspicion"))]])
+	var native_receivers: bool = Network.has_method("read_messages") and Network.has_method("read_direct_display") and !net_code.contains("func read_messages") and !net_code.contains("func read_direct_display")
+	report.append(["Network inherits game packet routing and member cleanup", native_receivers and net_code.contains("super._on_lobby_chat_update("), "native_receivers=%s" % str(native_receivers)])
 	var net_session_hygiene: bool = net_code.contains("func leave_lobby") and net_code.contains("lobby_kicked_members.clear()") and net_code.contains("Globals.suspicious_members.clear()") and net_code.contains("Globals.suspicious_members.erase(change_id)")
 	report.append(["Network patch clears per-lobby kicks + suspicion on leave", net_session_hygiene, "leave_lobby=%s kicked_clear=%s suspicion_clear=%s erase_on_leave=%s" % [str(net_code.contains("func leave_lobby")), str(net_code.contains("lobby_kicked_members.clear()")), str(net_code.contains("Globals.suspicious_members.clear()")), str(net_code.contains("Globals.suspicious_members.erase(change_id)"))]])
 	var patches_now: Dictionary = get_active_patches() if has_method("get_active_patches") else {}
@@ -4222,7 +4222,8 @@ func _run_selftest() -> void:
 		set_value(lf_id, "tp_key", KEY_F10)
 		report.append(["keybind control stores key", keybind_ok, "tp_keycode set to F8"])
 		set_value(lf_id, "time_scale", 0.5)
-		report.append(["time scale applied", is_equal_approx(Engine.time_scale, 0.5), "time_scale=%.2f" % Engine.time_scale])
+		var menu_ts_ok: bool = is_equal_approx(Engine.time_scale, 1.0) and is_equal_approx(float(get_value(lf_id, "time_scale")), 0.5)
+		report.append(["main menu keeps normal speed and saves offline preference", menu_ts_ok, "time_scale=%.2f" % Engine.time_scale])
 		set_value(lf_id, "time_scale", 1.5)
 		Network.lobby_id = 123456789
 		Network.is_offline_lobby = false
@@ -5524,6 +5525,20 @@ func _run_selftest() -> void:
 		if gm != null:
 			# let the queued startup RPCs drain, then join Zelenomash and start a round
 			await get_tree().create_timer(1.5).timeout
+			if lf_id != "":
+				set_value(lf_id, "time_scale", 0.5)
+				var practice_ts_ok := is_equal_approx(Engine.time_scale, 0.5)
+				# Simulate the exit frame while the level still exists, without unloading it.
+				var lobby = Globals.main.lobby_menu
+				var was_in_level: bool = lobby.in_level
+				lobby.in_level = false
+				get_mod(lf_id)._process(0.016)
+				var lobby_ts_ok := is_equal_approx(Engine.time_scale, 1.0)
+				lobby.in_level = was_in_level
+				get_mod(lf_id)._process(0.016)
+				var resumed_ts_ok := is_equal_approx(Engine.time_scale, 0.5) and is_equal_approx(float(get_value(lf_id, "time_scale")), 0.5)
+				set_value(lf_id, "time_scale", 1.0)
+				report.append(["offline speed suspends in the lobby and resumes in practice", practice_ts_ok and lobby_ts_ok and resumed_ts_ok, "practice=%s lobby=%s resumed=%s" % [practice_ts_ok, lobby_ts_ok, resumed_ts_ok]])
 			gm.RPC_request_join_team(Network.steam_id, GamemodeManager.TEAM.BANDIT)
 			await get_tree().process_frame
 			gm.RPC_start_phase(Network.steam_id, GamemodeManager.PHASE.PREGAME, 2.0)

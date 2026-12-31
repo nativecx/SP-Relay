@@ -12,7 +12,8 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("SP Relay Setup")]
 [assembly: AssemblyProduct("SP Relay")]
-[assembly: AssemblyDescription("Unofficial installer for Standard Procedures 1.0.9")]
+[assembly: AssemblyVersion("1.0.1.0")]
+[assembly: AssemblyDescription("Unofficial installer for Standard Procedures 1.0.10")]
 
 namespace SPSetup
 {
@@ -114,8 +115,8 @@ namespace SPSetup
             DescribeButton("Lang", T("Switch to Russian", "Переключить на английский"));
             DescribeButton("GameBrowse", T("Browse for the game executable", "Выбрать файл игры"));
             DescribeButton("ToolBrowse", T("Browse for GDRE Tools", "Выбрать GDRE Tools"));
-            Text("Caption", T("SP Relay Setup", "Установка SP Relay"));
-            Text("Subtitle", T("For Standard Procedures 1.0.9", "Для Standard Procedures 1.0.9"));
+            Text("Caption", T("SP Relay 1.0.1 Setup", "Установка SP Relay 1.0.1"));
+            Text("Subtitle", T("For Standard Procedures 1.0.10", "Для Standard Procedures 1.0.10"));
             Show("Choices", choose);
             Show("Review", !choose);
             Show("Details", (page == Page.Error || page == Page.Done) && details != "");
@@ -127,7 +128,7 @@ namespace SPSetup
             secondary.IsEnabled = !busy;
             Show("Secondary", page != Page.Error && !busy);
             secondary.Content = T("Back", "Назад");
-            string install = record ? T("Reinstall", "Переустановить") : T("Install", "Установить");
+            string install = T("Install", "Установить");
             if (choose)
             {
                 Text("GameLabel", T("Game folder", "Папка игры"));
@@ -145,7 +146,7 @@ namespace SPSetup
                 Text("ActionLabel", install);
                 Text("Status", !valid ? T("Choose the game executable beside Standard_Procedures.pck.", "Выберите файл игры рядом с Standard_Procedures.pck.") :
                     backup != record ? T("Backup or install record missing. Keep the remaining file and check the README.", "Не хватает копии или файла контрольных сумм. Сохраните оставшийся файл и проверьте README.") :
-                    record ? T("Setup will verify your backup before making changes.", "Установщик проверит резервную копию перед изменениями.") :
+                    record ? T("Updated to 1.0.10? Choose Install to keep the 1.0.9 backup and create a new one.", "Обновили игру до 1.0.10? Нажмите «Установить», чтобы сохранить копию 1.0.9 и создать новую.") :
                     T("Setup makes a verified backup so you can restore the game.", "Установщик создаст и проверит резервную копию игры."));
                 return;
             }
@@ -169,7 +170,7 @@ namespace SPSetup
             else
             {
                 Text("ReviewTitle", restore ? T("RESTORE ORIGINAL GAME", "ВОССТАНОВЛЕНИЕ ИГРЫ") : T("INSTALL SP RELAY", "УСТАНОВКА SP RELAY"));
-                Text("Summary", restore ? T("Replace the current PCK with the verified backup. Your saves and external mods will stay in place. No download is needed.", "Заменить PCK проверенной резервной копией. Сохранения и внешние моды останутся на месте. Интернет не нужен.") :
+                Text("Summary", restore ? T("Restore the verified backup offline. If the PCK differs from the install record, Setup stops. Saves and external mods stay in place.", "Восстановить игру из проверенной копии без интернета. Если контрольная сумма PCK не совпадёт с записью, операция прервётся. Сохранения и внешние моды останутся на месте.") :
                     (download ? T("Download GDRE Tools 2.7.4 from GitHub (41 MB) and verify its SHA-256. ", "Скачать GDRE Tools 2.7.4 с GitHub (41 МБ) и проверить SHA-256. ") :
                     tool != "" ? T("Run the selected local GDRE Tools. ", "Запустить выбранный файл GDRE Tools. ") : T("Verify cached GDRE Tools. ", "Проверить GDRE Tools из кэша. ")) +
                     T("Back up the original PCK or verify its existing backup, then install API 8 and Local Freedom.", "Создать или проверить копию исходного PCK и установить API 8 и Local Freedom."));

@@ -99,15 +99,14 @@ func _on_enable() -> void:
 
 
 func _time_scale_allowed() -> bool:
-	## Time scale is an offline / Freeplay toy only. In any Steam lobby (online play) it is
-	## forced back to 1.0 so the host's clock never speeds up a real match.
-	return Network.lobby_id == 0 or Network.is_offline_lobby
+	# Practice and offline matches share this flag. Exit clears in_level before
+	# the level node is freed, so checking for the node alone can undo the reset.
+	return is_offline() and is_in_level() and Globals.main.lobby_menu.in_level
 
 func _apply_time_scale() -> void:
-	if _time_scale_allowed():
-		Engine.time_scale = _time_scale_value
-	else:
-		Engine.time_scale = 1.0
+	var target: float = _time_scale_value if _time_scale_allowed() else 1.0
+	if !is_equal_approx(Engine.time_scale, target):
+		Engine.time_scale = target
 
 func _on_time_scale(value) -> void:
 	_time_scale_value = clampf(float(value), 0.05, 3.0)
@@ -369,15 +368,11 @@ func _input(event: InputEvent) -> void:
 		loader.set_value(mod_id, "third_person", !current)
 
 func _process(delta: float) -> void:
-	if !_time_scale_allowed():
-		if !is_equal_approx(Engine.time_scale, 1.0):
-			Engine.time_scale = 1.0
-		if !is_equal_approx(_time_scale_value, 1.0):
-			_time_scale_value = 1.0
-			if loader != null:
-				loader.set_value_silent(mod_id, "time_scale", 1.0)
-	elif !is_equal_approx(Engine.time_scale, _time_scale_value):
-		Engine.time_scale = _time_scale_value
+	if Network.lobby_id != 0 and !is_offline() and !is_equal_approx(_time_scale_value, 1.0):
+		_time_scale_value = 1.0
+		if loader != null:
+			loader.set_value_silent(mod_id, "time_scale", 1.0)
+	_apply_time_scale()
 	if _fps_label != null and is_instance_valid(_fps_label) and _fps_label.visible:
 		_fps_label.text = "%d FPS" % roundi(Engine.get_frames_per_second())
 	if _marker_on:

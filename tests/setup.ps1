@@ -2,6 +2,7 @@
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $assembly = [Reflection.Assembly]::LoadFile((Join-Path $root 'dist/SP-Relay-Setup.exe'))
+if ($assembly.GetName().Version -ne [version]'1.0.1.0') { throw 'Unexpected SP Relay setup version.' }
 $resources = $assembly.GetManifestResourceNames() | Sort-Object
 if (($resources -join ',') -ne 'payload.zip,Setup.ico,Setup.xaml') {
     throw 'Setup has unexpected embedded resources.'
@@ -53,23 +54,38 @@ try {
         if ($window.Title -cne 'SP Relay' -or $window.FindName('Heading').Text -cne 'SP Relay' -or !$window.FindName('TitleIcon').Source) {
             throw 'Setup window is missing SP Relay branding or its icon.'
         }
-        $subtitlePattern = '^(For|\u0414\u043b\u044f) Standard Procedures 1\.0\.9$'
+        $subtitlePattern = '^(For|\u0414\u043b\u044f) Standard Procedures 1\.0\.10$'
         $subtitle = $window.FindName('Subtitle').Text
         if ($subtitle -cnotmatch $subtitlePattern) { throw 'Unexpected setup subtitle.' }
         $button = $window.FindName('Primary')
         if (!$button.IsEnabled -or $window.FindName('Secondary').IsEnabled) { throw 'Unexpected actions for an unmodified game.' }
+        $install = $window.FindName('ActionLabel').Text
         $original = $window.FindName('Caption').Text
+        if ($original -notlike '*1.0.1*') { throw 'Missing release version in setup title bar.' }
         $click = [System.Windows.RoutedEventArgs]::new([System.Windows.Controls.Button]::ClickEvent)
         $window.FindName('Lang').RaiseEvent($click)
         if ($original -eq $window.FindName('Caption').Text) { throw 'Language toggle did not update the caption.' }
         $translated = $window.FindName('Subtitle').Text
         if ($translated -ceq $subtitle -or $translated -cnotmatch $subtitlePattern) { throw 'Unexpected translated setup subtitle.' }
+        $translatedInstall = $window.FindName('ActionLabel').Text
+        # Only exercise the selection screen. The installer verifies the pair on confirmation.
+        [IO.File]::Copy($pck, "$pck.vanilla")
+        [IO.File]::WriteAllText("$pck.sp-loader.json", '{}')
+        foreach ($expected in $install, $translatedInstall) {
+            $window.FindName('Lang').RaiseEvent($click)
+            $status = $window.FindName('Status').Text
+            if (!$button.IsEnabled -or !$window.FindName('Secondary').IsEnabled -or
+                $window.FindName('ActionLabel').Text -cne $expected -or
+                $status -notlike '*1.0.9*' -or $status -notlike '*1.0.10*') {
+                throw 'Missing Install action or upgrade guidance for an existing backup.'
+            }
+        }
         $button.RaiseEvent([System.Windows.RoutedEventArgs]::new([System.Windows.Controls.Button]::ClickEvent))
         if ($window.FindName('Review').Visibility -ne 'Visible' -or $window.FindName('Target').Text -ne $game) {
             throw 'Setup did not present the target for review.'
         }
     } finally { $window.Close() }
-    Write-Output 'PASS setup payload, language toggle, review, invalid game, corrupted GDRE and restore refusal'
+    Write-Output 'PASS setup payload, language toggle, upgrade guidance, review, invalid game, corrupted GDRE and restore refusal'
 } finally {
     $env:LOCALAPPDATA = $oldLocal
     $env:PSModulePath = $oldModules
