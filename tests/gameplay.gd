@@ -511,18 +511,25 @@ func _run_selftest() -> void:
 	await get_tree().process_frame
 	var custom_node: Node = menu.tabs.find_child("ProbeCustomLabel", true, false)
 	report.append(["add_custom inserts a mod-built Control into the menus", custom_node != null and custom_node is Label and str(custom_node.text) == "probe custom", "found=%s" % str(custom_node != null)])
+	var original_key: int = loader_settings.debug_console_key
+	loader_settings.check_updates = true
 	save_profile("selftest_cfgprobe")
+	loader_settings.check_updates = false
 	_save_config()
-	var bak_exists: bool = FileAccess.file_exists(CONFIG_BACKUP_PATH)
-	var bad_cfg: FileAccess = FileAccess.open(ProjectSettings.globalize_path(CONFIG_PATH), FileAccess.WRITE)
+	var backup_text := FileAccess.get_file_as_string(CONFIG_BACKUP_PATH)
+	var bad_cfg := FileAccess.open(CONFIG_PATH, FileAccess.WRITE)
 	if bad_cfg != null:
-		bad_cfg.store_string("this is ][ not a valid config ==\n[broken\n")
+		bad_cfg.store_string("[broken\n")
 		bad_cfg.close()
-	_config.clear()
+	profiles.erase("selftest_cfgprobe")
+	loader_settings.debug_console_key = KEY_F7
 	_load_config()
-	var cfg_recovered: bool = profiles.has("selftest_cfgprobe") and loader_settings.has("debug_console_key")
+	report.append(["backup restores saved profiles and keybinds with update checks off", profiles.has("selftest_cfgprobe") and loader_settings.debug_console_key == original_key and !loader_settings.check_updates, ""])
+	_save_config()
+	profiles.erase("selftest_cfgprobe")
+	_load_config()
+	report.append(["repair preserves the good backup and persists restored settings", !backup_text.is_empty() and backup_text == FileAccess.get_file_as_string(CONFIG_BACKUP_PATH) and profiles.has("selftest_cfgprobe") and !loader_settings.check_updates, ""])
 	delete_profile("selftest_cfgprobe")
-	report.append(["config: atomic save keeps a .bak and recovers from a corrupt modloader.cfg", bak_exists and cfg_recovered, "bak=%s recovered=%s" % [str(bak_exists), str(cfg_recovered)]])
 	var missing_api: Array = []
 	var api_surface: Dictionary = get_public_api()
 	var api_total: int = 0
@@ -676,11 +683,7 @@ func _run_selftest() -> void:
 		_selftest_hook_edges(hmod, report)
 		await get_tree().process_frame
 		await get_tree().process_frame
-		var h7_remaining: int = 0
-		for h7_entries in _hooks.values():
-			for h7_entry in h7_entries:
-				if h7_entry.owner == "user_selftest_hooks":
-					h7_remaining += 1
+		var h7_remaining: int = _hooks.counts_by_owner().get("user_selftest_hooks", 0)
 		var h7_cleaned_ok: bool = !_active.has("user_selftest_hooks") and h7_remaining == 0 and (h7_node_ref == null or !is_instance_valid(h7_node_ref)) and get_engine_nodes("user_selftest_hooks").is_empty()
 		var h7_after_console: String = run_console_command("probehook x")
 		var h7_after_ok: bool = h7_after_console.find("probehook") >= 0 and h7_after_console.find("hooked:") < 0
@@ -845,6 +848,7 @@ func _run_selftest() -> void:
 	await get_tree().process_frame
 	var probe_removed: bool = get_mod(probe_id) == null
 	report.append(["hot reload keeps the previous version when a new script is broken", probe_active0 and single_kept and all_kept and fixed_ok and probe_removed, "active=%s single_kept=%s all_kept=%s fixed=%s removed=%s" % [str(probe_active0), str(single_kept), str(all_kept), str(fixed_ok), str(probe_removed)]])
+	await preload("res://tests/recovery_gameplay.gd").run(self, report)
 	await preload("res://tests/performance_gameplay.gd").reload_stress(self, report)
 
 	# custom item registry: runtime .glb import, item pack manifest, validation

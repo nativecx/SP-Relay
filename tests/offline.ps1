@@ -13,7 +13,7 @@ try {
     $suite = New-Item -ItemType Directory -Path "$profilePath/tests"
     Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.gd' -File | Copy-Item -Destination $suite.FullName
     Copy-Item -LiteralPath "$root/src/mods" -Destination $profilePath -Recurse
-    $arguments = @('--headless','--path',$profilePath,'--script','res://tests/runner.gd')
+    $arguments = @('--headless','--quit-after','2','--path',$profilePath,'--script','res://tests/runner.gd')
     $success = 'RESULT checks=[1-9]\d* failed=0'
     $ErrorActionPreference = 'Continue'
     $output = & $Godot @arguments 2>&1 | ForEach-Object { $_.ToString() }

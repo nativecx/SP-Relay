@@ -60,6 +60,16 @@ The loader mounts `src/mods/` as `res://mods/`. See `mod_base.gd` for the mod in
 
 Open **F9 → Diagnostics** to see why Relay skipped a mod. If Relay detects an unsupported game version or cannot identify it, it shows a warning and continues loading. Setup still requires Standard Procedures 1.0.10.
 
+### Startup recovery (unreleased)
+
+If startup stops partway through, Relay starts in safe mode next time and skips all user mods for that session. Open **F9 → Diagnostics**. If Relay was loading or enabling a user mod, its ID appears as a clue. The mod may be unrelated to the interruption.
+
+Choose **Skip** and restart to leave that mod out before its script runs. The choice survives reloads and profile changes. Mods that depend on it may also stay inactive. Choose **Restore** in Diagnostics and restart to try it again. Files and settings stay in place. Restart without choosing Skip to retry normally.
+
+To request safe mode manually, add `-- --mod-safe-mode` to Steam launch options for one launch, then remove it. Relay tracks startup only. If it restores settings from a backup, update checks stay off until you enable them again.
+
+### Reports and update checks
+
 **Export diagnostics** saves a text report in `%APPDATA%\Godot\app_userdata\Standard Procedures`. It includes versions, mod IDs and status, and error counts. Review it before sharing. Relay keeps the file local.
 
 **Update checks are off by default.** When you enable them, Relay asks GitHub for the latest release immediately and at each startup. Click the release link to open it in your browser. Downloads and installation are manual.
@@ -73,10 +83,12 @@ $env:GODOT = 'D:\Tools\Godot\Godot_v4.8-stable_win64_console.exe'
 .\scripts\test.ps1
 .\scripts\test.ps1 -Package
 .\scripts\test.ps1 -Package -GameDir $game -Gdre $gdre
+.\scripts\test.ps1 -Benchmark -GameDir $game -Gdre $gdre
 ```
 
 - `-Package` builds and smoke-tests the Windows installer. The build uses the .NET Framework compiler and writes `SP-Relay-Setup.exe`, `SP-Relay.zip` and `SHA256SUMS.txt` to `dist/`.
 - `-GameDir` adds install, reinstall, restore and gameplay checks. Start Steam, set `$game` to a clean 1.0.10 game folder and `$gdre` to the path to `gdre_tools.exe`. Godot 4.8 runs the gameplay suite headlessly on a temporary copy with a separate profile. The script removes both after the run.
 - To check the upgrade path, add `-PreviousPck` with the path to a clean 1.0.9 PCK.
+- `-Benchmark` adds three fresh starts each with 0, 10, 50 and 100 synthetic user mods. It prints median loader startup time, Godot memory change and idle and physics callback times, followed by raw JSON. See [the benchmark guide](CONTRIBUTING.md#loader-benchmarks).
 
 [MIT license](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md) · [Security](SECURITY.md)

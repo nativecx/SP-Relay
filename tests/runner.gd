@@ -38,6 +38,7 @@ func _clip_ok() -> bool:
 
 func _initialize() -> void:
 	var results: Array = preload("res://tests/core_test.gd").run()
+	results.append_array(preload("res://tests/loader_config_test.gd").run())
 	results.append_array(preload("res://tests/zip_install_test.gd").run())
 	results.append_array(preload("res://tests/diagnostics_test.gd").run())
 	results.append_array(preload("res://tests/console_commands_test.gd").run())

@@ -20,9 +20,18 @@ class FakeLoader extends Node:
 	]
 	var mod_settings := {"name": "PRIVATE"}
 	var activity_log := [{"text": "PRIVATE"}]
+	var recovery := {"safe_mode": true, "previous_owner": "PRIVATE", "suspect": "", "skipped_mods": []}
+	var writes := []
+	var save_ok := true
 
 	func get_api_version() -> int: return 8
-	func get_recovery_status() -> Dictionary: return {"safe_mode": true, "previous_owner": "PRIVATE"}
+	func get_recovery_status() -> Dictionary: return recovery.duplicate(true)
+	func set_recovery_skipped(id: String, skipped: bool) -> bool:
+		writes.append([id, skipped])
+		if !save_ok: return false
+		if skipped: recovery.skipped_mods.append(id)
+		else: recovery.skipped_mods.erase(id)
+		return true
 	func get_activity_counts() -> Dictionary: return {"WARN": 4, "ERR": 2, "PRIVATE": 7}
 	func is_mod_enabled(id: String) -> bool: return id == "local_freedom"
 	func get_mod_reason(id: String) -> String:
@@ -37,9 +46,63 @@ class FakeLoader extends Node:
 			"user_" + "x".repeat(45): "PRIVATE",
 		}}
 
+static func _check_recovery(check: Callable) -> void:
+	var loader := FakeLoader.new()
+	var page := Page.new()
+	page.initialize(loader)
+	check.call("safe mode alone offers restart without blaming a mod", page._recovery.visible
+		and page._recovery_note.text.contains("Restart normally") and page._actions.get_child_count() == 0)
+	loader.recovery.skip_error = true
+	page.refresh_mods()
+	check.call("damaged skip list offers explicit recovery reset", page._recovery_note.text.contains("--mod-recovery-reset"))
+	loader.recovery.skip_error = false
+	loader.recovery.safe_mode = false
+	page.refresh_mods()
+	check.call("routine startup hides recovery", !page._recovery.visible and page._recovery_notice.is_empty())
+	loader.recovery.safe_mode = true
+	loader.recovery.suspect = "user_C:/PRIVATE/mod.gd"
+	loader.recovery.skipped_mods = ["local_freedom", "user_../PRIVATE", "user_bad\n", "user_", 123]
+	page.refresh_mods()
+	check.call("recovery excludes invalid IDs, paths and marker details", page._actions.get_child_count() == 0
+		and !page._recovery_note.text.contains("PRIVATE") and !page._recovery_notice.contains("PRIVATE"))
+	loader.recovery.previous_stage = "enable"
+	loader.recovery.suspect = "user_test-2"
+	loader.recovery.skipped_mods = ["user_other"]
+	page.refresh_mods()
+	var skip: Button = page._actions.get_child(0).get_child(1)
+	page.refresh_mods()
+	check.call("recovery presents a clue and waits for a choice", page._recovery_note.text.contains("clue")
+		and page._recovery_note.text.contains("enabling user_test-2") and page._recovery_note.text.contains("restart")
+		and skip.text == "SKIP" and loader.writes.is_empty() and page._actions.get_child_count() == 2)
+	skip.pressed.emit()
+	var restore: Button = page._actions.get_child(0).get_child(1)
+	check.call("skip targets the suspect once and offers restore", loader.writes == [["user_test-2", true]]
+		and restore.text == "RESTORE" and page._actions.get_child_count() == 2 and page._recovery_result.text.contains("on restart"))
+	loader.save_ok = false
+	restore.pressed.emit()
+	check.call("failed restore leaves both IDs skipped and offers retry", page._recovery_result.text.contains("Could not save")
+		and loader.recovery.skipped_mods == ["user_other", "user_test-2"] and restore.text == "RESTORE")
+	loader.save_ok = true
+	restore.pressed.emit()
+	check.call("restoring one mod keeps the other skipped", loader.writes.back() == ["user_test-2", false]
+		and loader.recovery.skipped_mods == ["user_other"] and page._actions.get_child(0).get_child(1).text == "SKIP")
+	page.free()
+	loader.recovery.safe_mode = false
+	loader.recovery.suspect = ""
+	page = Page.new()
+	page.initialize(loader)
+	check.call("skipped mods remain restorable after normal startup", page._recovery.visible and page._actions.get_child_count() == 1
+		and page._actions.get_child(0).get_child(0).text == "user_other")
+	page._actions.get_child(0).get_child(1).pressed.emit()
+	check.call("last restore keeps restart confirmation without stale actions", page._recovery.visible and page._recovery_notice.is_empty()
+		and page._actions.get_child_count() == 0 and page._recovery_result.text.contains("user_other on restart"))
+	page.free()
+	loader.free()
+
 static func run() -> Array:
 	var checks := []
 	var check := func(label, ok): checks.append({"name": label, "passed": ok})
+	_check_recovery(check)
 	check.call("current game version recognized", BuildInfo.warning(BuildInfo.game_version("v1.0.10")).is_empty())
 	check.call("warn for older and newer releases", BuildInfo.warning("1.0.9").contains("1.0.10") and BuildInfo.warning("1.0.11").contains("1.0.11"))
 	for value in [null, "", "beta", 1, "1.0.10-rc", "1.0.10+PRIVATE"]:

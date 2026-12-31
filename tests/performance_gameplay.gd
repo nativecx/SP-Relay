@@ -96,17 +96,17 @@ static func panel(loader: Node, id: String, report: Array) -> void:
 		and !page._timer.is_stopped() and menu.root_panel.size.x <= menu.PANEL_WIDTH + 1, str(menu.root_panel.size))
 	var timer: int = loader.add_mod_timer(id, 60.0, func(): pass, false)
 	loader.cancel_mod_timer(id, timer)
-	check.call("last timer cancellation clears the registry", !loader._mod_timers.has(id))
+	check.call("last timer cancellation clears the registry", !loader._timers.has_owner(id))
 	loader.add_mod_timer(id, 60.0, func(): pass, false, "key")
 	loader.cancel_mod_timers(id, "key")
-	check.call("last keyed cancellation clears the registry", !loader._mod_timers.has(id))
+	check.call("last keyed cancellation clears the registry", !loader._timers.has_owner(id))
 	loader.add_mod_timer(id, 0.01, func(): loader.emit_event("test_measurement"), false)
 	await _wait_through_frame(loader, Time.get_ticks_msec() + 750)
 	var snapshot: Dictionary = loader._performance_snapshot()
 	var measured := false
 	for row in snapshot.mods:
 		if row.id == id: measured = row.calls >= 2 and row.timers == 0
-	check.call("performance measures nested timer and event calls", measured and snapshot.frames > 0 and !loader._mod_timers.has(id), str(snapshot))
+	check.call("performance measures nested timer and event calls", measured and snapshot.frames > 0 and !loader._timers.has_owner(id), str(snapshot))
 	loader.add_mod_timer(id, 0.01, func():
 		loader.cancel_mod_timers(id)
 		loader.add_mod_timer(id, 60.0, func(): pass, false, "replacement"), false)

@@ -5,11 +5,13 @@ param(
     [switch]$Package,
     [string]$GameDir,
     [string]$Gdre = $env:GDRE,
-    [string]$PreviousPck
+    [string]$PreviousPck,
+    [switch]$Benchmark
 )
 $ErrorActionPreference = 'Stop'
 $tests = Join-Path (Split-Path -Parent $PSScriptRoot) 'tests'
 if ($PreviousPck -and !$GameDir) { throw '-PreviousPck requires -GameDir.' }
+if ($Benchmark -and !$GameDir) { throw '-Benchmark requires -GameDir.' }
 
 & "$tests/offline.ps1" -Godot $Godot
 if ($Package) {
@@ -18,5 +20,5 @@ if ($Package) {
     if ($LASTEXITCODE -ne 0) { throw 'Packaged installer checks failed.' }
 }
 if ($GameDir) {
-    & "$tests/installer.ps1" -GameDir $GameDir -Gdre $Gdre -PreviousPck $PreviousPck -Gameplay -Godot $Godot
+    & "$tests/installer.ps1" -GameDir $GameDir -Gdre $Gdre -PreviousPck $PreviousPck -Gameplay -Godot $Godot -Benchmark:$Benchmark
 }

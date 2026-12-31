@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Added **Skip** and **Restore** in **F9 → Diagnostics** after interrupted startup. Relay can skip a user mod before its script runs and preserves its files and settings.
+- Fixed config backup recovery, kept update checks off after a fallback and prevented writes to newer config schemas. Invalid profile entries and duplicate loader hotkeys are handled on load.
+- Split debug status, hooks, timers and configuration into core modules while retaining the API 8 entry points.
+- Batched configuration saves and menu refreshes during startup. Recovery now updates a small per-launch step file while the main startup marker stays intact.
+- Added an optional `-Benchmark` test run for 0, 10, 50 and 100 synthetic user mods, with a median table and JSON samples.
+
 ## 1.0.2
 
 - Matched the F9 quick panel to the Standard Procedures settings menu using the game's own theme, panels, buttons and sliders.

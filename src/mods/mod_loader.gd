@@ -10,6 +10,8 @@ extends Node
 ## This script never calls Network.send or any RPC_.
 
 const API_VERSION: int = 8
+const DebugStatus = preload("res://mods/core/debug_status.gd")
+const LoaderConfig = preload("res://mods/core/loader_config.gd")
 const BuildInfo = preload("res://mods/core/build_info.gd")
 const Dependencies = preload("res://mods/core/dependencies.gd")
 const Packages = preload("res://mods/core/packages.gd")
@@ -22,7 +24,10 @@ const PerformanceMonitor = preload("res://mods/core/performance.gd")
 var _monitor: PerformanceMonitor
 var _tick_list: Array = []
 var _physics_list: Array = []
-var _hook_timings: Dictionary = {}
+const Hooks = preload("res://mods/core/hooks.gd")
+const Timers = preload("res://mods/core/timers.gd")
+var _hooks := Hooks.new(self)
+var _timers := Timers.new(self)
 var _rejected: Dictionary = {}
 var _failed_scripts: Dictionary = {}  # Only these may use saved source on reload.
 var _kept_previous: Dictionary = {}
@@ -159,8 +164,7 @@ var item_menu: CanvasLayer = null
 var tab_page: Control = null
 var main_menu_mods_button: Button = null
 var host_modded_checkbutton: CheckButton = null
-const DEFAULT_SETTINGS := {"quick_panel_key": KEY_F9, "auto_modded_tag": true, "panic_key": KEY_F12,
-	"auto_disable_online_unsafe": true, "debug_console_key": KEY_F2, "check_updates": false}
+const DEFAULT_SETTINGS = LoaderConfig.DEFAULT_SETTINGS
 var loader_settings: Dictionary = DEFAULT_SETTINGS.duplicate()
 var profiles: Dictionary = {}
 var capturing_key: bool = false
@@ -168,7 +172,7 @@ var last_spawned_item_key: String = ""
 var _spawned_mod_items: Dictionary = {}   # object id -> item key (spawned locally)
 
 const LOG_LIMIT: int = 80
-const CONFIG_VERSION: int = 1
+const CONFIG_VERSION: int = LoaderConfig.VERSION
 const ACTIVITY_LIMIT: int = 800
 
 var activity_log: Array = []
@@ -187,10 +191,8 @@ var _act_dropped: int = 0
 var _publish_log: Dictionary = {}            # topic -> [last_ms, suppressed_since_last_line]
 const CONFIG_BACKUP_PATH: String = "user://modloader.cfg.bak"
 const CONFIG_TEMP_PATH: String = "user://modloader.cfg.tmp"
-const MOD_TIMER_LIMIT: int = 64
+const MOD_TIMER_LIMIT: int = Timers.MOD_TIMER_LIMIT
 const STATUS_PROVIDER_LIMIT: int = 1500
-var _mod_timers: Dictionary = {}            # mod_id -> Array of timer dicts (API 5)
-var _timer_seq: int = 0
 var _console_commands: Dictionary = {}      # name -> {"cb": Callable, "help": String, "owner": String}
 var _status_providers: Array = []           # {"title": String, "cb": Callable, "owner": String}
 var _in_status_format: bool = false
@@ -216,8 +218,9 @@ var _pending_mod_tabs: Array = []     # registered before the main menu exists
 var _pause_entries: Array = []        # {"owner", "label", "callback"}
 var _pause_buttons: Array = []
 var _pause_menu_bound: Node = null
-var _config: ConfigFile = ConfigFile.new()
+var _config := LoaderConfig.new(CONFIG_PATH)
 var _config_due_ms := 0
+var _starting := false
 var _selftest: bool = false
 var _poll_events: bool = true
 var _last_local_human_id: int = 0
@@ -248,6 +251,8 @@ func _ready() -> void:
 		_seed_bundled_user_mods()
 	if !startup.marker_error.is_empty(): push_warning(startup.marker_error)
 	_load_config()
+	# Publish the initialized mod list and save its settings once after startup.
+	_starting = true
 	_discover_mods()
 	log_activity("CORE", "discovered %d mod(s)" % mods.size(), false)
 	menu = MENU_SCRIPT.new()
@@ -268,6 +273,8 @@ func _ready() -> void:
 		SaveSystem.keybinds_updated.connect(func(): _sync_console_input_guard.call_deferred())
 	_last_offline = Network.is_offline_lobby
 	_enable_requested_mods()
+	_starting = false
+	_notify_mods_changed()
 	_save_config()
 	if !_recovery.finish_startup(): push_warning(_recovery.get_status().marker_error)
 	_install_main_menu.call_deferred()
@@ -397,7 +404,7 @@ func _load_mod(path: String, base_id: String, is_user: bool, mod_dir: String, sc
 	## script_override instantiates a known-good script (hot-reload fallback) instead of
 	## reading `path` again.
 	var owner_id := ("user_" if is_user else "") + base_id
-	if _rejected.has(owner_id) or (is_user and _recovery.is_safe_mode()): return null
+	if _rejected.has(owner_id) or (is_user and _recovery.should_skip(owner_id)): return null
 	if !Dependencies.valid_id(owner_id):
 		_reject_mod(owner_id, "Invalid mod ID. Shorten the name and use letters, digits, dots, hyphens or underscores.")
 		return null
@@ -406,7 +413,12 @@ func _load_mod(path: String, base_id: String, is_user: bool, mod_dir: String, sc
 		if !check.ok:
 			_reject_mod(owner_id, check.error + ". Repair or reinstall the mod folder.")
 			return null
-	_recovery.update_stage("load", owner_id)
+	if is_user: _recovery.update_stage("load", owner_id)
+	var instance = _instantiate_mod(path, owner_id, base_id, is_user, mod_dir, script_override)
+	if is_user: _recovery.update_stage("startup")
+	return instance
+
+func _instantiate_mod(path: String, owner_id: String, base_id: String, is_user: bool, mod_dir: String, script_override: GDScript):
 	var load_start := Time.get_ticks_usec()
 	var script = script_override if script_override != null else ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_IGNORE)
 	if script == null or !(script is GDScript) or !script.can_instantiate():
@@ -480,6 +492,9 @@ func has_capability(feature: String) -> bool:
 
 func get_recovery_status() -> Dictionary:
 	return _recovery.get_status()
+
+func set_recovery_skipped(mod_id: String, skipped: bool) -> bool:
+	return _recovery.set_skipped(mod_id, skipped)
 
 func validate_package(path: String) -> Dictionary:
 	return Packages.archive(path) if path.to_lower().ends_with(".zip") else Packages.folder(path)
@@ -613,8 +628,7 @@ func emit_event(event_name: String, args: Array = []) -> Dictionary:
 	## API 8: the "event:<event_name>" hook runs first; a handler may edit ctx.args or set
 	## ctx.cancelled = true to suppress delivery to regular subscribers. Returns the hook ctx.
 	var ctx: Dictionary = {"name": "event:" + event_name, "args": args.duplicate(), "cancelled": false, "result": null, "mod_id": ""}
-	if !_hooks.is_empty() and _hooks.has("event:" + event_name):
-		ctx = _run_hook_ctx("event:" + event_name, ctx)
+	_hooks.dispatch(ctx)
 	_event_counts[event_name] = int(_event_counts.get(event_name, 0)) + 1
 	if bool(ctx.get("cancelled", false)):
 		log_activity("EVENT", "%s(%s) [cancelled by hook]" % [event_name, _format_event_args(args)], false)
@@ -778,11 +792,6 @@ func _prune_states(mod_id: String) -> void:
 
 func get_config_version(mod_id: String) -> int:
 	return int(mod_versions.get(mod_id, 0))
-
-func _migrate_config(old_version: int) -> void:
-	## Top-level modloader.cfg migration hook (v0 Ã¢â€ â€™ v1: layout unchanged).
-	if old_version < 1:
-		pass
 
 # ---------------------------------------------------------------- inter-mod bus
 
@@ -1166,7 +1175,7 @@ func _unregister_modnet_owner(owner_id: String) -> void:
 		instance.clear_hotkeys()
 	clear_hooks(owner_id)
 	_cleanup_engine_nodes(owner_id)
-	_mod_timers.erase(owner_id)
+	_timers.cancel_all(owner_id)
 	for cname in _console_commands.keys():
 		if str(_console_commands[cname].get("owner", "")) == owner_id:
 			_console_commands.erase(cname)
@@ -1469,8 +1478,7 @@ func get_mod_tab_titles() -> Array:
 
 func _physics_process(delta: float) -> void:
 	_tick_mods(delta, true)
-	if !_hooks.is_empty() and _hooks.has("physics_frame"):
-		_run_hook_ctx("physics_frame", {"name": "physics_frame", "args": [delta], "cancelled": false, "result": null, "mod_id": ""})
+	_hooks.dispatch_frame("physics_frame", delta)
 
 func _process(delta: float) -> void:
 	if _config_due_ms and Time.get_ticks_msec() >= _config_due_ms: _flush_config()
@@ -1488,10 +1496,9 @@ func _process(delta: float) -> void:
 		_suppress_camera_motion()
 	MOD_CHARACTERS.tick()
 	MOD_EMOTES.tick(delta)
-	_tick_timers()
+	_timers.tick(_active)
 	_tick_mods(delta, false)
-	if !_hooks.is_empty() and _hooks.has("frame"):
-		_run_hook_ctx("frame", {"name": "frame", "args": [delta], "cancelled": false, "result": null, "mod_id": ""})
+	_hooks.dispatch_frame("frame", delta)
 	# ADMIN MENU of the current gamemode: inject the MOD ITEMS page once per level
 	var admin_menu_now: Control = _admin_menu_node()
 	if admin_menu_now != null and !admin_menu_now.has_meta("mod_items_installed"):
@@ -1665,6 +1672,7 @@ func _sync_widgets_choice(mod_id: String, key: String, options: Array, selected_
 		tab_page.sync_choice(mod_id, key, options, selected_index)
 
 func _notify_mods_changed() -> void:
+	if _starting: return
 	# Start a fresh window when the set of instances being measured changes.
 	if _monitor != null: _monitor = PerformanceMonitor.new()
 	if menu != null:
@@ -1766,10 +1774,12 @@ func set_mod_enabled(mod_id: String, enabled: bool) -> void:
 		_clear_mod_ui(mod_id)
 		_apply_process_order(mod)
 		mod.process_mode = Node.PROCESS_MODE_INHERIT
-		_recovery.update_stage("enable", mod_id)
+		var track_user: bool = mod.source_path.begins_with(USER_DIR + "/")
+		if track_user: _recovery.update_stage("enable", mod_id)
 		var enable_start := Time.get_ticks_usec()
 		mod._on_enable()
 		_sample(mod_id, "enable", enable_start)
+		if track_user: _recovery.update_stage("startup")
 		if !_active.has(mod_id) or get_mod(mod_id) != mod: return
 		_apply_process_order(mod)
 		_prune_states(mod_id)
@@ -2060,7 +2070,7 @@ func save_profile(profile_name: String) -> String:
 func apply_profile(profile_name: String, partial: bool = false) -> bool:
 	## partial = true: only mods present in the profile are touched (enabled and/or
 	## values); their values are merged into current state. Other mods stay as they are.
-	if !profiles.has(profile_name):
+	if !LoaderConfig.valid_profile(profiles.get(profile_name)):
 		return false
 	var p: Dictionary = profiles[profile_name]
 	var new_enabled: Dictionary = p.get("enabled", {})
@@ -2258,118 +2268,40 @@ func spawn_item_in_front(item_key: String, rot_y: float = -9999.0) -> String:
 	return spawn_mod_item(str(item_key), pos, yaw)
 
 func _load_config() -> void:
-	loader_settings["check_updates"] = false
-	var err: int = _config.load(CONFIG_PATH)
-	if err != OK:
-		_config.clear()
-		# corrupt / unreadable main file: fall back to the previous good copy.
-		# A missing file is a fresh start (or an intentional reset) - defaults are used.
-		if err != ERR_FILE_NOT_FOUND and _config.load(CONFIG_BACKUP_PATH) == OK:
-			log_activity("WARN", "modloader.cfg unreadable (%s) - restored from modloader.cfg.bak" % error_string(err), false)
-			push_warning("[ModLoader] modloader.cfg unreadable (%s) - restored from modloader.cfg.bak" % error_string(err))
-		else:
-			_config.clear()
-		return
-	var cfg_ver: int = int(_config.get_value("meta", "version", 0))
-	if cfg_ver < CONFIG_VERSION:
-		_migrate_config(cfg_ver)
-	if _config.has_section("mod_versions"):
-		for id in _config.get_section_keys("mod_versions"):
-			mod_versions[id] = int(_config.get_value("mod_versions", id, 0))
-	if _config.has_section("user_order"):
-		for id in _config.get_section_keys("user_order"):
-			var rank = _config.get_value("user_order", id)
-			if id.begins_with("user_") and rank is int and rank >= -99 and rank <= 99:
-				_user_order[id] = rank
-	if _config.has_section("enabled"):
-		for id in _config.get_section_keys("enabled"):
-			mod_enabled[id] = bool(_config.get_value("enabled", id, true))
-	if _config.has_section("values"):
-		for id in _config.get_section_keys("values"):
-			var stored = _config.get_value("values", id, {})
-			if stored is Dictionary:
-				mod_states[id] = stored
-	if _config.has_section("loader"):
-		for key in _config.get_section_keys("loader"):
-			loader_settings[key] = _config.get_value("loader", key, loader_settings.get(key))
+	var warning := _config.read_settings()
+	if !warning.is_empty():
+		log_activity("WARN", warning, false)
+		push_warning("[ModLoader] " + warning)
+	_config.populate("mod_versions", mod_versions)
+	_config.populate("user_order", _user_order)
+	_config.populate("enabled", mod_enabled)
+	_config.populate("values", mod_states)
+	_config.populate("profiles", profiles)
+	_config.populate("mod_settings", mod_settings)
+	loader_settings.assign(DEFAULT_SETTINGS)
+	_config.populate("loader", loader_settings)
 	_sanitize_loader_settings()
-	if _config.has_section("profiles"):
-		for pname in _config.get_section_keys("profiles"):
-			var prof = _config.get_value("profiles", pname, {})
-			if prof is Dictionary:
-				profiles[pname] = prof
-	if _config.has_section("mod_settings"):
-		for id in _config.get_section_keys("mod_settings"):
-			var stored = _config.get_value("mod_settings", id, {})
-			if stored is Dictionary:
-				mod_settings[id] = stored
-	if _config.has_section("ui"):
-		last_spawned_item_key = str(_config.get_value("ui", "last_spawned_item", ""))
+	last_spawned_item_key = str(_config.get_value("ui", "last_spawned_item", ""))
 
 func _flush_config() -> void:
 	if _config_due_ms: _save_config()
 
 func _save_config() -> void:
-	_config_due_ms = 0
-	_config.clear()
-	_config.set_value("meta", "version", CONFIG_VERSION)
-	for id in _user_order:
-		_config.set_value("user_order", id, _user_order[id])
-	for id in mod_versions:
-		_config.set_value("mod_versions", id, mod_versions[id])
-	var requested := _requested_states()
-	for id in requested:
-		_config.set_value("enabled", id, requested[id])
-	for id in mod_states:
-		_config.set_value("values", id, mod_states[id])
-	for key in loader_settings:
-		_config.set_value("loader", key, loader_settings[key])
-	for pname in profiles:
-		_config.set_value("profiles", pname, profiles[pname])
-	for id in mod_settings:
-		_config.set_value("mod_settings", id, mod_settings[id])
-	_config.set_value("ui", "last_spawned_item", last_spawned_item_key)
-	# atomic save: write a temp file, keep the previous good file as .bak, then swap
-	var err: int = _config.save(CONFIG_TEMP_PATH)
-	if err != OK:
-		log_activity("WARN", "could not write modloader.cfg (%s)" % error_string(err), false)
+	if _config.read_only:
+		_config_due_ms = 0
 		return
-	var abs_cfg: String = ProjectSettings.globalize_path(CONFIG_PATH)
-	var abs_tmp: String = ProjectSettings.globalize_path(CONFIG_TEMP_PATH)
-	var abs_bak: String = ProjectSettings.globalize_path(CONFIG_BACKUP_PATH)
-	if FileAccess.file_exists(abs_cfg):
-		if DirAccess.copy_absolute(abs_cfg, abs_bak) != OK:
-			log_activity("WARN", "could not refresh modloader.cfg.bak", false)
-	if DirAccess.rename_absolute(abs_tmp, abs_cfg) != OK:
-		if DirAccess.copy_absolute(abs_tmp, abs_cfg) == OK:
-			DirAccess.remove_absolute(abs_tmp)
-		else:
-			log_activity("WARN", "could not replace modloader.cfg", false)
+	if _starting: return
+	var err := _config.write_settings({
+		"user_order": _user_order, "mod_versions": mod_versions, "enabled": _requested_states(),
+		"values": mod_states, "loader": loader_settings, "profiles": profiles,
+		"mod_settings": mod_settings, "ui": {"last_spawned_item": last_spawned_item_key},
+	})
+	_config_due_ms = 0 if err == OK else Time.get_ticks_msec() + 5000
+	if err != OK:
+		log_activity("WARN", "could not save modloader.cfg (%s)" % error_string(err), false)
 
 func _sanitize_loader_settings() -> void:
-	## Repairs hand-edited or corrupt [loader] entries: booleans stay booleans (0/1 accepted)
-	## and the three hotkeys stay real, distinct keycodes (KEY_NONE would match every key).
-	# Only a literal boolean true grants permission to contact GitHub.
-	loader_settings["check_updates"] = is_same(loader_settings.get("check_updates"), true)
-	for key in ["auto_modded_tag", "auto_disable_online_unsafe"]:
-		var stored = loader_settings.get(key, true)
-		if stored is int or stored is float:
-			loader_settings[key] = stored != 0
-		elif !(stored is bool):
-			loader_settings[key] = DEFAULT_SETTINGS[key]
-	var hotkeys: Array[String] = ["quick_panel_key", "panic_key", "debug_console_key"]
-	for key in hotkeys:
-		var stored_key = loader_settings.get(key, DEFAULT_SETTINGS[key])
-		if !(stored_key is int or stored_key is float) or int(stored_key) <= KEY_NONE:
-			loader_settings[key] = DEFAULT_SETTINGS[key]
-	for i in hotkeys.size():
-		var key: String = hotkeys[i]
-		var clash: bool = false
-		for j in i:
-			if int(loader_settings.get(hotkeys[j], KEY_NONE)) == int(loader_settings.get(key, KEY_NONE)):
-				clash = true
-		if clash:
-			loader_settings[key] = DEFAULT_SETTINGS[key]
+	LoaderConfig.sanitize(loader_settings)
 
 # ---------------------------------------------------------------- debug console + activity log
 
@@ -2658,235 +2590,16 @@ func get_event_counts() -> Dictionary:
 	return _event_counts.duplicate()
 
 func get_mod_status(mod_id: String) -> Dictionary:
-	var mod = get_mod(mod_id)
-	if mod == null:
-		return {}
-	return {
-		"id": mod_id,
-		"name": str(mod.mod_name),
-		"version": str(mod.mod_version),
-		"author": str(mod.mod_author),
-		"active": _active.has(mod_id),
-		"enabled": bool(mod_enabled.get(mod_id, false)),
-		"reason": get_mod_reason(mod_id),
-		"warnings": get_mod_warnings(mod_id),
-		"controls": mod_controls.get(mod_id, []).size(),
-		"settings": mod_settings.get(mod_id, {}).duplicate(true),
-		"online_safe": mod.get("online_safe") == true,
-		"source": str(mod.source_path),
-	}
+	return DebugStatus.get_mod_status(self, mod_id)
 
 func get_debug_status() -> Dictionary:
-	## Snapshot of everything the console/debugger needs: engine, loader, game,
-	## modnet, events and players. Safe at any point (boot, menu, in-match).
-	var st: Dictionary = {}
-	var fps: float = Engine.get_frames_per_second()
-	st["engine"] = {
-		"fps": int(round(fps)),
-		"frames": Engine.get_process_frames(),
-		"version": str(Engine.get_version_info().get("string", "")),
-		"debug": OS.is_debug_build(),
-		"platform": OS.get_name(),
-		"window": "%dx%d" % [int(DisplayServer.window_get_size().x), int(DisplayServer.window_get_size().y)],
-		"time_scale": Engine.time_scale,
-		"paused": get_tree().paused,
-		"uptime": float(Time.get_ticks_msec()) / 1000.0,
-	}
-	var active_ids: Array = _active.keys()
-	active_ids.sort()
-	var mod_rows: Array = []
-	for mod in mods:
-		var id: String = mod.mod_id
-		mod_rows.append({
-			"id": id, "name": str(mod.mod_name), "version": str(mod.mod_version),
-			"active": _active.has(id), "reason": get_mod_reason(id),
-			"online_safe": mod.get("online_safe") == true,
-			"controls": mod_controls.get(id, []).size(),
-		})
-	st["loader"] = {
-		"api_version": API_VERSION,
-		"mods_total": mods.size(),
-		"active": active_ids,
-		"mods": mod_rows,
-		"patches": active_patches.duplicate(),
-		"panel_key": get_panel_key_name(),
-		"console_key": get_console_key_name(),
-		"panic_key": get_panic_key_name(),
-		"activity_lines": activity_log.size(),
-		"last_seq": _activity_seq,
-		"log_counts": get_activity_counts(),
-		"selftest": _selftest,
-		"console_open": is_console_open(),
-		"suspended_actions": _suspended_action_events.size(),
-		"hide_hud_parked": _hide_hud_removed.size(),
-	}
-	var world_ok: bool = Globals.main != null and is_instance_valid(Globals.main) and Globals.main.world != null
-	var level = Globals.get_level() if world_ok else null
-	var gm = Globals.gamemode
-	var phase_txt: String = "-"
-	if gm != null and is_instance_valid(gm):
-		phase_txt = str(gm.current_phase)
-	var local_h = Globals.get_human_by_id(Network.steam_id) if world_ok else null
-	st["game"] = {
-		"offline": Network.is_offline_lobby,
-		"lobby_id": Network.lobby_id,
-		"steam_id": Network.steam_id,
-		"is_host": Network.is_host,
-		"host_id": Network.get_host_member_id(),
-		"members": Network.lobby_members.size(),
-		"world": world_ok,
-		"in_level": level != null,
-		"level": (str(level.name) if level != null else ""),
-		"phase": phase_txt,
-		"local_human": local_h != null,
-		"hud_hidden": Globals.hud_hidden,
-		"menu_open": menu != null and is_instance_valid(menu) and bool(menu.is_open),
-		"console_open": is_console_open(),
-	}
-	var mn = get_node_or_null("/root/ModNet")
-	if mn != null and mn.has_method("get_peer_list"):
-		var cmds = mn.get("_commands")
-		var chans = mn.get("_channels")
-		var prov = mn.get("_snapshot_providers")
-		var cons = mn.get("_snapshot_consumers")
-		var seen = mn.get("_seen_order")
-		var rejected = mn.get("_rejected_commands")
-		st["modnet"] = {
-			"present": true,
-			"session": bool(mn.get("_had_session")),
-			"test_mode": bool(mn.get("_test_mode")),
-			"synced": mn.get_synced_peers() if mn.has_method("get_synced_peers") else [],
-			"peers": mn.get_peer_list(),
-			"commands": cmds.keys() if cmds is Dictionary else [],
-			"channels": chans.keys() if chans is Dictionary else [],
-			"providers": prov.keys() if prov is Dictionary else [],
-			"consumers": cons.keys() if cons is Dictionary else [],
-			"seen": seen.size() if seen is Array else 0,
-			"rejected_commands": int(rejected) if rejected != null else 0,
-		}
-	else:
-		st["modnet"] = {"present": false, "session": false, "test_mode": false, "synced": [], "peers": [], "commands": [], "channels": [], "providers": [], "consumers": [], "seen": 0, "rejected_commands": 0}
-	st["events"] = _event_counts.duplicate()
-	st["players"] = _collect_player_rows()
-	return st
-
-func _collect_player_rows() -> Array:
-	var rows: Array = []
-	if Globals.main == null or !is_instance_valid(Globals.main) or Globals.main.world == null:
-		return rows
-	for p in Globals.get_all_players():
-		if p == null or !is_instance_valid(p):
-			continue
-		var pid_v: int = int(p.id)
-		var row: Dictionary = {"id": pid_v, "name": str(p.name)}
-		if Network.lobby_members.has(pid_v):
-			row["display"] = str(Globals.get_displayname_by_id(pid_v))
-		if p.avatar != null and is_instance_valid(p.avatar):
-			row["avatar"] = str(p.avatar.name)
-			var h = Globals.get_human_by_id(pid_v)
-			if h != null and is_instance_valid(h):
-				row["human"] = true
-				row["team"] = int(h.team)
-		var dev: String = "none"
-		if p.comms_center != null and is_instance_valid(p.comms_center) and p.comms_center.current_comms_device != null:
-			dev = str(p.comms_center.current_comms_device.name)
-		row["comms"] = dev
-		rows.append(row)
-	return rows
-
-func _format_player_row(pd: Dictionary) -> String:
-	var label: String = str(pd.get("display", pd.get("name", "?")))
-	var bits: String = "%d %s" % [int(pd.get("id", 0)), label]
-	if pd.has("avatar"):
-		bits += " | avatar %s" % str(pd.get("avatar", ""))
-		if bool(pd.get("human", false)):
-			bits += " | team %d" % int(pd.get("team", 0))
-	else:
-		bits += " | no avatar"
-	bits += " | comms %s" % str(pd.get("comms", "none"))
-	return bits
+	return DebugStatus.get_debug_status(self)
 
 func format_debug_status(st: Dictionary) -> String:
-	## Plain-text debugger snapshot (section titles are uppercase lines).
-	var lines: PackedStringArray = PackedStringArray()
-	var eng: Dictionary = st.get("engine", {})
-	var ld: Dictionary = st.get("loader", {})
-	var game: Dictionary = st.get("game", {})
-	var net: Dictionary = st.get("modnet", {})
-	var events: Dictionary = st.get("events", {})
-	lines.append("ENGINE")
-	lines.append("godot %s | %s | %s" % [str(eng.get("version", "?")), str(eng.get("platform", "?")), "debug" if bool(eng.get("debug", false)) else "release"])
-	lines.append("%d FPS | frame %d | uptime %.1fs | time_scale %.2f%s" % [int(eng.get("fps", 0)), int(eng.get("frames", 0)), float(eng.get("uptime", 0.0)), float(eng.get("time_scale", 1.0)), " | PAUSED" if bool(eng.get("paused", false)) else ""])
-	lines.append("window %s" % str(eng.get("window", "?")))
-	lines.append("")
-	lines.append("LOADER (MODS)")
-	lines.append("core API v%d | %d mod(s) loaded | %d active | %d feed line(s)" % [int(ld.get("api_version", 0)), int(ld.get("mods_total", 0)), ld.get("active", []).size(), int(ld.get("activity_lines", 0))])
-	lines.append("keys: panel %s | console %s | panic %s" % [str(ld.get("panel_key", "?")), str(ld.get("console_key", "?")), str(ld.get("panic_key", "?"))])
-	lines.append("input guard: console %s | %d action(s) suspended | %d hide_hud event(s) parked" % ["open" if bool(ld.get("console_open", false)) else "closed", int(ld.get("suspended_actions", 0)), int(ld.get("hide_hud_parked", 0))])
-	var patches: Dictionary = ld.get("patches", {})
-	if patches.is_empty():
-		lines.append("patches: none")
-	else:
-		var pbits: PackedStringArray = PackedStringArray()
-		for k in patches.keys():
-			pbits.append("/root/%s <- %s" % [str(k), str(patches[k])])
-		lines.append("patches: " + " | ".join(pbits))
-	for row in ld.get("mods", []):
-		var r: Dictionary = row
-		var mark: String = "ON " if bool(r.get("active", false)) else "off"
-		var suffix: String = ""
-		if !str(r.get("reason", "")).is_empty():
-			suffix = "  [" + str(r.get("reason", "")) + "]"
-		lines.append("  [%s] %s v%s - %s%s" % [mark, str(r.get("id", "?")), str(r.get("version", "?")), str(r.get("name", "?")), suffix])
-	var counts: Dictionary = ld.get("log_counts", {})
-	if !counts.is_empty():
-		var cbits: PackedStringArray = PackedStringArray()
-		var ckeys: Array = counts.keys()
-		ckeys.sort()
-		for ck in ckeys:
-			cbits.append("%s:%d" % [str(ck), int(counts[ck])])
-		lines.append("feed: " + " ".join(cbits))
-	lines.append("")
-	lines.append("GAME")
-	lines.append("session: %s | lobby %d | host %d%s" % ["OFFLINE" if bool(game.get("offline", true)) else "ONLINE", int(game.get("lobby_id", 0)), int(game.get("host_id", 0)), " (local is host)" if bool(game.get("is_host", false)) else ""])
-	lines.append("world: %s | level: %s | phase: %s | local human: %s" % ["in match" if bool(game.get("world", false)) else "none", (str(game.get("level", "")) if !str(game.get("level", "")).is_empty() else "-"), str(game.get("phase", "-")), "yes" if bool(game.get("local_human", false)) else "no"])
-	lines.append("HUD hidden: %s | F9 panel open: %s" % [str(bool(game.get("hud_hidden", false))), str(bool(game.get("menu_open", false)))])
-	var players: Array = st.get("players", [])
-	if !players.is_empty():
-		lines.append("players (%d):" % players.size())
-		for pl in players:
-			lines.append("  " + _format_player_row(pl))
-	lines.append("")
-	lines.append("MODNET")
-	if !bool(net.get("present", false)):
-		lines.append("autoload not present")
-	else:
-		var synced_ids: Array = net.get("synced", [])
-		lines.append("session: %s | %d synced | %d known peer(s)%s" % ["active" if bool(net.get("session", false)) else "idle", synced_ids.size(), net.get("peers", []).size(), " | LOOPBACK TEST" if bool(net.get("test_mode", false)) else ""])
-		for pr in net.get("peers", []):
-			var pd2: Dictionary = pr
-			lines.append("  peer %d | %s | mods %s | caps %s" % [int(pd2.get("id", 0)), "synced" if bool(pd2.get("synced", false)) else "pending", str(pd2.get("mods", [])), str(pd2.get("caps", []))])
-		var cmd_list: Array = net.get("commands", [])
-		lines.append("commands: %s" % (str(cmd_list) if !cmd_list.is_empty() else "none"))
-		var ch_list: Array = net.get("channels", [])
-		lines.append("channels: %s" % (str(ch_list) if !ch_list.is_empty() else "none"))
-		lines.append("snapshots: %d provider(s) | %d consumer key(s) | seen %d | rejected cmds %d" % [net.get("providers", []).size(), net.get("consumers", []).size(), int(net.get("seen", 0)), int(net.get("rejected_commands", 0))])
-	lines.append("")
-	lines.append("EVENTS")
-	if events.is_empty():
-		lines.append("(none yet)")
-	else:
-		var ekeys: Array = events.keys()
-		ekeys.sort()
-		var ebits: PackedStringArray = PackedStringArray()
-		for ek in ekeys:
-			ebits.append("%s x%d" % [str(ek), int(events[ek])])
-		lines.append(" | ".join(ebits))
-	_status_provider_lines(lines)
-	return "\n".join(lines)
+	return DebugStatus.format_debug_status(self, st)
 
 func get_debug_status_text() -> String:
-	return format_debug_status(get_debug_status())
+	return DebugStatus.get_debug_status_text(self)
 
 # ---------------------------------------------------------------- console command runner
 
@@ -2898,36 +2611,9 @@ func run_console_command(line: String) -> String:
 
 # ---------------------------------------------------------------- API 8: hooks, ticks, engine access
 
-const HOOK_LIMIT_PER_OWNER: int = 64
-const HOOK_NAME_MAX: int = 64
-var _hooks: Dictionary = {}          # hook name -> Array of {owner, cb, priority, seq}
-var _hook_seq: int = 0
+const HOOK_LIMIT_PER_OWNER: int = Hooks.HOOK_LIMIT_PER_OWNER
+const HOOK_NAME_MAX: int = Hooks.HOOK_NAME_MAX
 var _engine_nodes: Dictionary = {}   # owner_id -> Array of Node added via add_engine_node
-
-static func _hook_before(a: Dictionary, b: Dictionary) -> bool:
-	if int(a.priority) != int(b.priority):
-		return int(a.priority) > int(b.priority)
-	return int(a.seq) < int(b.seq)
-
-func _valid_hook_name(hook_name: String) -> bool:
-	if hook_name.is_empty() or hook_name.length() > HOOK_NAME_MAX:
-		return false
-	for ch in hook_name:
-		var ok: bool = (ch >= "a" and ch <= "z") or (ch >= "A" and ch <= "Z") or (ch >= "0" and ch <= "9") or ch == "_" or ch == "-" or ch == ":" or ch == "." or ch == "/"
-		if !ok:
-			return false
-	return true
-
-func _live_hooks(hook_name: String) -> Array:
-	# A scene change can free a callback target while the owning mod stays enabled.
-	var list: Array = _hooks.get(hook_name, [])
-	for i in range(list.size() - 1, -1, -1):
-		var cb: Callable = list[i].cb
-		if !cb.is_valid():
-			list.remove_at(i)
-	if list.is_empty():
-		_hooks.erase(hook_name)
-	return list
 
 func _set_performance_monitor(active: bool) -> void:
 	if active == (_monitor != null): return
@@ -2936,10 +2622,7 @@ func _set_performance_monitor(active: bool) -> void:
 func _performance_snapshot() -> Dictionary:
 	if _monitor == null: return {"frames": 0, "total_us": 0, "peak_us": 0, "mods": []}
 	var snapshot := _monitor.snapshot()
-	var hook_counts := {}
-	for hook_name in _hooks.keys():
-		for h in _live_hooks(hook_name):
-			hook_counts[h.owner] = hook_counts.get(h.owner, 0) + 1
+	var hook_counts := _hooks.counts_by_owner()
 	var rows := []
 	for mod in mods:
 		var id: String = mod.mod_id
@@ -2948,7 +2631,7 @@ func _performance_snapshot() -> Dictionary:
 		row.id = id
 		row.name = mod.mod_name
 		row.hooks = hook_counts.get(id, 0)
-		row.timers = _mod_timers[id].size() if _mod_timers.has(id) else 0
+		row.timers = _timers.count(id)
 		row.nodes = get_engine_nodes(id).size()
 		rows.append(row)
 	snapshot.mods = rows
@@ -2969,33 +2652,16 @@ func _sample(owner: String, kind: String, started: int) -> int:
 	bucket.max_us = maxi(bucket.max_us, elapsed)
 	return elapsed
 
-func _sample_hook(owner: String, hook: String, usec: int) -> void:
-	var key := owner + " / " + hook
-	if !_hook_timings.has(key):
-		if _hook_timings.size() >= 512:
-			return
-		_hook_timings[key] = {"calls": 0, "total": 0, "peak": 0}
-	var row: Dictionary = _hook_timings[key]
-	row.calls += 1
-	row.total += usec
-	row.peak = maxi(row.peak, usec)
-
 func get_core_profile(owner: String = "") -> Dictionary:
 	var costs: Dictionary = _costs if owner.is_empty() else _costs.get(owner, {})
 	var mn := get_node_or_null("/root/ModNet")
 	return {"callbacks": costs.duplicate(true), "network": mn.get_network_usage(owner) if mn != null else {}}
 
 func get_hook_diagnostics(hook_name: String) -> Dictionary:
-	var entries := []
-	var owners := {}
-	var priorities := {}
-	var ties := []
-	for h in _live_hooks(hook_name):
-		entries.append({"owner": h.owner, "priority": h.priority, "sequence": h.seq, "overrides": h.get("overrides", 0), "cancellations": h.get("cancellations", 0)})
-		owners[h.owner] = true
-		if priorities.get(h.priority, h.owner) != h.owner and !ties.has(h.priority): ties.append(h.priority)
-		priorities[h.priority] = h.owner
-	return {"handlers": entries, "multiple_owners": owners.size() > 1, "shared_priorities": ties}
+	return _hooks.diagnostics(hook_name)
+
+func get_hook_timings() -> Dictionary:
+	return _hooks.timings()
 
 func register_hook(owner: String, hook_name: String, callback: Callable, priority: int = 0) -> bool:
 	## API 8 hook bus. Registers callback(ctx: Dictionary) for hook_name. ctx carries
@@ -3003,118 +2669,24 @@ func register_hook(owner: String, hook_name: String, callback: Callable, priorit
 	## first; equal priority runs in registration order. Setting ctx.cancelled = true stops
 	## the remaining handlers (and, for "event:<name>" hooks, suppresses the event).
 	## Hooks owned by a mod are dropped automatically when it is disabled or reloaded.
-	if !_valid_hook_name(hook_name) or !callback.is_valid():
-		return false
-	if !_mod_owner_active(owner):
-		return false
-	var list: Array = _live_hooks(hook_name)
-	if !_hooks.has(hook_name):
-		_hooks[hook_name] = list
-	var owned: int = 0
-	for h in list:
-		if str(h.get("owner", "")) == owner:
-			owned += 1
-	if owned >= HOOK_LIMIT_PER_OWNER:
-		log_activity("WARN", "hook '%s' refused for %s (limit %d)" % [hook_name, owner, HOOK_LIMIT_PER_OWNER], false)
-		return false
-	_hook_seq += 1
-	list.append({"owner": owner, "cb": callback, "priority": priority, "seq": _hook_seq})
-	list.sort_custom(_hook_before)
-	return true
+	return _hooks.register(owner, hook_name, callback, priority)
 
 func unregister_hook(owner: String, hook_name: String, callback: Callable) -> bool:
-	var list: Array = _hooks.get(hook_name, [])
-	for i in range(list.size() - 1, -1, -1):
-		var h: Dictionary = list[i]
-		if str(h.get("owner", "")) == owner and h.get("cb", Callable()) == callback:
-			h["removed"] = true
-			list.remove_at(i)
-			if list.is_empty():
-				_hooks.erase(hook_name)
-			return true
-	return false
+	return _hooks.unregister(owner, hook_name, callback)
 
 func clear_hooks(owner: String = "") -> int:
 	## Drops every hook owned by `owner` (all hooks when empty). Returns the count removed.
-	var removed: int = 0
-	for hook_name in _hooks.keys():
-		var list: Array = _hooks[hook_name]
-		for i in range(list.size() - 1, -1, -1):
-			if owner.is_empty() or str(list[i].get("owner", "")) == owner:
-				list[i]["removed"] = true
-				list.remove_at(i)
-				removed += 1
-		if list.is_empty():
-			_hooks.erase(hook_name)
-	return removed
+	return _hooks.clear(owner)
 
 func get_hook_names() -> Array:
-	var names: Array = []
-	for hn in _hooks.keys():
-		if !_live_hooks(hn).is_empty():
-			names.append(hn)
-	names.sort()
-	return names
+	return _hooks.names()
 
 func get_hook_count(hook_name: String = "") -> int:
-	if !hook_name.is_empty():
-		return _live_hooks(hook_name).size()
-	var total: int = 0
-	for hn in _hooks.keys():
-		total += _live_hooks(hn).size()
-	return total
+	return _hooks.count(hook_name)
 
 func run_hook(hook_name: String, args: Array = [], ctx: Dictionary = {}) -> Dictionary:
 	## Fires hook_name with a fresh context and returns it: {name, args, result, cancelled, mod_id}.
-	var c: Dictionary = ctx.duplicate(true) if !ctx.is_empty() else {}
-	c["name"] = hook_name
-	c["mod_id"] = ""
-	if !(c.get("args") is Array):
-		c["args"] = args.duplicate()
-	if !c.has("result"):
-		c["result"] = null
-	if !c.has("cancelled"):
-		c["cancelled"] = false
-	return _run_hook_ctx(hook_name, c)
-
-func _run_hook_ctx(hook_name: String, ctx: Dictionary) -> Dictionary:
-	var list: Array = _hooks.get(hook_name, [])
-	if list.is_empty() or bool(ctx.get("cancelled", false)):
-		return ctx
-	# Snapshot membership, but share each entry so unregister/clear take effect immediately.
-	var prune: bool = false
-	for h in list.duplicate():
-		if h.get("removed", false) or !_mod_owner_active(h.owner):
-			continue
-		var cb: Callable = h.get("cb", Callable())
-		if !cb.is_valid():
-			prune = true
-			continue
-		var previous_args: Array = ctx.args
-		ctx["mod_id"] = str(h.get("owner", ""))
-		var started := _sample_start()
-		var prior_result = ctx.get("result")
-		var ret = cb.call(ctx)
-		_sample_hook(h.owner, hook_name, _sample(h.owner, "hook", started))
-		if ret is Dictionary:
-			var r: Dictionary = ret
-			if r.get("args") is Array:
-				ctx["args"] = r["args"]
-			if r.has("result"):
-				ctx["result"] = r["result"]
-			if r.has("cancelled"):
-				ctx["cancelled"] = bool(r["cancelled"])
-		if !(ctx.get("args") is Array):
-			ctx["args"] = previous_args
-		ctx["name"] = hook_name
-		if !is_same(prior_result, ctx.get("result")): h["overrides"] = h.get("overrides", 0) + 1
-		if bool(ctx.get("cancelled", false)):
-			h["cancellations"] = h.get("cancellations", 0) + 1
-			break
-	if prune:
-		_live_hooks(hook_name)
-	ctx["mod_id"] = ""
-	return ctx
+	return _hooks.run(hook_name, args, ctx)
 
 func _rebuild_tick_lists(ordered: Array) -> void:
 	# Publish new arrays instead of mutating the ones a callback may be iterating.
@@ -3216,9 +2788,6 @@ func get_peer_diagnostics() -> Array:
 			rows.append(row)
 	return rows
 
-func get_hook_timings() -> Dictionary:
-	return _hook_timings.duplicate(true)
-
 func update_mod_settings(owner: String, changes: Dictionary) -> bool:
 	if get_mod(owner) == null or changes.is_empty() or changes.size() > 128:
 		return false
@@ -3250,77 +2819,16 @@ func add_mod_timer(mod_id: String, delay: float, callback: Callable, repeat: boo
 	## seconds when repeat) while the mod is enabled. Timers are dropped when the mod
 	## is disabled or reloaded; a non-empty `key` replaces the previous timer with that
 	## key, so re-registering on enable is safe. Returns the timer id (0 = refused).
-	if !callback.is_valid() or delay <= 0.0 or !is_finite(delay):
-		return 0
-	var list: Array = _mod_timers.get(mod_id, [])
-	if !_mod_timers.has(mod_id):
-		_mod_timers[mod_id] = list
-	if !key.is_empty():
-		for i in range(list.size() - 1, -1, -1):
-			if str(list[i].get("key", "")) == key:
-				list.remove_at(i)
-	if list.size() >= MOD_TIMER_LIMIT:
-		return 0
-	_timer_seq += 1
-	var step: float = maxf(delay, 0.01)
-	list.append({"id": _timer_seq, "delay": step, "due": Time.get_ticks_msec() + int(step * 1000.0), "repeat": repeat, "cb": callback, "key": key})
-	return _timer_seq
+	return _timers.add(mod_id, delay, callback, repeat, key)
 
 func cancel_mod_timer(mod_id: String, id: int) -> void:
-	if !_mod_timers.has(mod_id):
-		return
-	var list: Array = _mod_timers[mod_id]
-	for i in range(list.size() - 1, -1, -1):
-		if int(list[i].get("id", 0)) == id:
-			list.remove_at(i)
-	if list.is_empty(): _mod_timers.erase(mod_id)
+	_timers.cancel(mod_id, id)
 
 func cancel_mod_timers(mod_id: String, key: String = "") -> void:
-	if !_mod_timers.has(mod_id):
-		return
-	if key.is_empty():
-		_mod_timers.erase(mod_id)
-		return
-	var list: Array = _mod_timers[mod_id]
-	for i in range(list.size() - 1, -1, -1):
-		if str(list[i].get("key", "")) == key:
-			list.remove_at(i)
-	if list.is_empty(): _mod_timers.erase(mod_id)
+	_timers.cancel_all(mod_id, key)
 
 func get_mod_timers(mod_id: String) -> Array:
-	return _mod_timers.get(mod_id, []).duplicate(true)
-
-func _tick_timers() -> void:
-	if _mod_timers.is_empty():
-		return
-	var now: int = Time.get_ticks_msec()
-	for mod_id in _mod_timers.keys():
-		if !_active.has(mod_id):
-			continue
-		var list: Array = _mod_timers.get(mod_id, [])
-		var i: int = 0
-		while i < list.size():
-			var t: Dictionary = list[i]
-			if now < int(t.get("due", 0)):
-				i += 1
-				continue
-			var cb: Callable = t.get("cb", Callable())
-			var repeating: bool = bool(t.get("repeat", false))
-			if repeating:
-				t["due"] = now + int(float(t.get("delay", 1.0)) * 1000.0)
-			else:
-				list.remove_at(i)
-			if cb.is_valid():
-				var sample_start := _sample_start()
-				cb.call()
-				_sample(mod_id, "timer", sample_start)
-			# the callback may have replaced or cleared this mod's timer list
-			if not is_same(_mod_timers.get(mod_id), list):
-				break
-			if repeating:
-				i += 1
-		if list.is_empty() and is_same(_mod_timers.get(mod_id), list):
-			_mod_timers.erase(mod_id)
+	return _timers.snapshot(mod_id)
 
 func _keycode_of(event: InputEventKey) -> int:
 	return int(event.keycode) if int(event.keycode) != KEY_NONE else int(event.physical_keycode)

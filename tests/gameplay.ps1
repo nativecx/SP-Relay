@@ -5,7 +5,8 @@ param(
     [Parameter(Mandatory)][string]$InstalledPck,
     [Parameter(Mandatory)][string]$Profile,
     [string]$Gdre,
-    [string]$Godot = $env:GODOT
+    [string]$Godot = $env:GODOT,
+    [switch]$Benchmark
 )
 $ErrorActionPreference = 'Stop'
 if ($env:APPDATA -ne $Profile -or $env:LOCALAPPDATA -ne $Profile -or
@@ -38,23 +39,66 @@ if ($process.ExitCode -ne 0 -or !(Test-Path -LiteralPath $pack)) {
     Get-Content -LiteralPath "$game/pack.log","$game/pack.err" | Select-Object -Last 12
     throw 'Could not create the gameplay test package.'
 }
-Set-Content -LiteralPath "$game/override.cfg" -Encoding ascii -Value '[autoload]','ModLoader="*res://tests/gameplay.gd"'
-$oldProfile = $env:SP_RELAY_TEST_PROFILE
-try {
-    $env:SP_RELAY_TEST_PROFILE = $Profile.Replace('\', '/')
-    $process = Start-Process -FilePath "$game/godot.exe" -WorkingDirectory $game -WindowStyle Hidden -PassThru -ArgumentList '--headless --main-pack Standard_Procedures.pck --log-file gameplay.log -- --mod-selftest'
-    if (!$process.WaitForExit(180000)) {
-        $process.Kill()
-        $process.WaitForExit()
-        throw 'Gameplay tests timed out.'
+function Invoke-GameplayTest([string]$Name, [string]$RunProfile, [string]$UserArgs) {
+    Set-Content -LiteralPath "$game/override.cfg" -Encoding ascii -Value '[autoload]',('ModLoader="*res://tests/' + $Name + '.gd"')
+    $oldProfile = $env:SP_RELAY_TEST_PROFILE
+    $log = Join-Path $RunProfile "$Name.log"
+    try {
+        $env:APPDATA = $RunProfile
+        $env:LOCALAPPDATA = $RunProfile
+        $env:SP_RELAY_TEST_PROFILE = $RunProfile.Replace('\', '/')
+        $arguments = '--headless --main-pack Standard_Procedures.pck --log-file "' + $log + '" -- ' + $UserArgs
+        $process = Start-Process -FilePath "$game/godot.exe" -WorkingDirectory $game -WindowStyle Hidden -PassThru -ArgumentList $arguments
+        if (!$process.WaitForExit(180000)) {
+            $process.Kill()
+            $process.WaitForExit()
+            throw "$Name timed out."
+        }
+    } finally {
+        $env:APPDATA = $Profile
+        $env:LOCALAPPDATA = $Profile
+        $env:SP_RELAY_TEST_PROFILE = $oldProfile
     }
-} finally { $env:SP_RELAY_TEST_PROFILE = $oldProfile }
-$lines = Get-Content -LiteralPath "$game/gameplay.log"
+    $lines = Get-Content -LiteralPath $log
+    $errors = @($lines -match 'SCRIPT ERROR|Steam failed to initialize|\[SELFTEST] FAIL|\[BENCHMARK] FAIL')
+    if ($process.ExitCode -ne 0 -or $errors.Count) {
+        $errors | Select-Object -First 15 | Write-Host
+        $lines | Select-Object -Last 12 | Write-Host
+        throw "$Name failed (exit $($process.ExitCode))."
+    }
+    return $lines
+}
+
+$lines = Invoke-GameplayTest 'gameplay' $Profile '--mod-selftest'
 $count = @($lines -match '^\[SELFTEST] PASS ').Count
-$errors = @($lines -match 'SCRIPT ERROR|Steam failed to initialize|\[SELFTEST] FAIL')
-if ($process.ExitCode -ne 0 -or !$count -or $errors.Count -or !($lines -match '^\[SELFTEST] RESULT: ALL PASS$')) {
-    $errors | Select-Object -First 15
+if (!$count -or !($lines -match '^\[SELFTEST] RESULT: ALL PASS$')) {
     $lines | Select-Object -Last 12
-    throw "Gameplay tests failed (exit $($process.ExitCode), $count checks passed)."
+    throw "Gameplay tests failed ($count checks passed)."
 }
 Write-Output "PASS gameplay ($count checks)"
+
+if ($Benchmark) {
+    $sizes = 0, 10, 50, 100
+    $samples = foreach ($run in 1..3) {
+        foreach ($size in $sizes) {
+            $dir = New-Item -ItemType Directory -Path (Join-Path $Profile "benchmark-$run-$size")
+            $lines = Invoke-GameplayTest 'benchmark' $dir.FullName "--mod-benchmark $size"
+            $result = @($lines -match '^BENCHMARK_SAMPLE ')
+            if ($result.Count -ne 1) { throw "Missing or duplicate benchmark result for $size mods, run $run." }
+            $sample = $result[0].Substring('BENCHMARK_SAMPLE '.Length) | ConvertFrom-Json
+            if ($sample.mods -ne $size) { throw "Expected $size mods, got $($sample.mods)." }
+            $sample | Add-Member -NotePropertyName run -NotePropertyValue $run -PassThru
+        }
+    }
+    Write-Output 'Benchmark medians over three fresh starts'
+    Write-Output 'User mods    Ready (ms)    Static delta (KiB)    Idle (us)    Physics (us)'
+    foreach ($size in $sizes) {
+        $rows = @($samples | Where-Object { $_.mods -eq $size })
+        $ready = ($rows.ready_us | Sort-Object)[1] / 1000
+        $memory = ($rows.static_delta_bytes | Sort-Object)[1] / 1024
+        $idle = ($rows.idle_us | Sort-Object)[1]
+        $physics = ($rows.physics_us | Sort-Object)[1]
+        Write-Output ('{0,9} {1,13:F3} {2,21:F1} {3,12:F3} {4,15:F3}' -f $size, $ready, $memory, $idle, $physics)
+    }
+    Write-Output ('BENCHMARK_JSON ' + (ConvertTo-Json -InputObject $samples -Compress))
+}

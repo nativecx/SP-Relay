@@ -5,7 +5,8 @@ param(
     [string]$Gdre = $env:GDRE,
     [string]$PreviousPck,
     [switch]$Gameplay,
-    [string]$Godot = $env:GODOT
+    [string]$Godot = $env:GODOT,
+    [switch]$Benchmark
 )
 $ErrorActionPreference = 'Stop'
 $installer = Join-Path (Split-Path -Parent $PSScriptRoot) 'installer/Install.ps1'
@@ -86,8 +87,8 @@ try {
         }
         Write-Output "PASS $step and backup"
     }
-    if ($Gameplay) {
-        & "$PSScriptRoot/gameplay.ps1" -Source $source -InstalledPck $target -Profile $testRoot -Gdre $Gdre -Godot $Godot
+    if ($Gameplay -or $Benchmark) {
+        & "$PSScriptRoot/gameplay.ps1" -Source $source -InstalledPck $target -Profile $testRoot -Gdre $Gdre -Godot $Godot -Benchmark:$Benchmark
     }
     $recordHash = Get-TestDigest "$target.sp-loader.json"
     Assert-ChangedFileRefusal $target 'The game changed*'
