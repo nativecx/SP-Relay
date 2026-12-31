@@ -44,6 +44,7 @@ static func run() -> Array:
 	var digest := FileAccess.get_sha256(path)
 	check.call("preview preserves script basename without installing", preview.ok and preview.id == "user_" + single and preview.count == 1 and preview.digest == digest and !FileAccess.file_exists(file))
 	var result := Installer.install(path, digest)
+	if !result.ok: print("Single script install failed: ", result.error)
 	check.call("single script keeps filename", result.ok and result.id == "user_" + single and _contains(file, SCRIPT))
 	check.call("refuse overwrite of installed script", _rejected_zip(path, {single + ".gd": SCRIPT + "# replacement"}) and _contains(file, SCRIPT))
 	check.call("existing script blocks same-ID folder", _rejected_zip(path, {single + "/mod.gd": SCRIPT}) and !DirAccess.dir_exists_absolute(MODS + single))
@@ -56,12 +57,14 @@ static func run() -> Array:
 	check.call("reject changes after preview", Installer.inspect(path).ok and _refused(Installer.install(path, digest)) and !DirAccess.dir_exists_absolute(folder))
 	check.call("restore root pack fixture", _write_zip(path, source))
 	result = Installer.install(path, FileAccess.get_sha256(path))
+	if !result.ok: print("Root pack install failed: ", result.error)
 	check.call("root pack preserves relative paths", result.ok and result.id == "user_" + stem and _contains(folder + "/mod.gd", SCRIPT) and _contains(folder + "/" + asset, "fixture") and _contains(folder + "/items.json", source["items.json"]))
 	check.call("existing folder blocks same-ID script", _rejected_zip(path, {stem + ".gd": SCRIPT}) and !FileAccess.file_exists(folder + ".gd"))
 
 	check.call("write wrapped pack", _write_zip(path, {wrapper + "/mod.gd": SCRIPT, wrapper + "/" + asset: "wrapped"}))
 	preview = Installer.inspect(path)
 	result = Installer.install(path, FileAccess.get_sha256(path))
+	if !result.ok: print("Wrapped pack install failed: ", result.error)
 	check.call("wrapper name is preserved exactly once", preview.ok and preview.id == "user_" + wrapper and result.ok and result.id == preview.id and _contains(wrapped + "/mod.gd", SCRIPT) and _contains(wrapped + "/" + asset, "wrapped"))
 
 	var bad := "user://" + stem + "_bad.zip"

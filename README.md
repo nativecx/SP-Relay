@@ -52,17 +52,17 @@ The loader mounts `src/mods/` as `res://mods/`. See `mod_base.gd` for the mod in
 
 ## Test and package from source
 
-Use the Godot 4.8 stable console executable for offline tests. The last command also needs the game and GDRE. It copies the EXE and PCK into a new temporary folder, runs install and restore checks and compares file hashes.
+All tests and fixtures live in `tests/` and stay out of the installer. The default command runs offline checks with the Godot 4.8 stable console executable.
 
 ```powershell
 $env:GODOT = 'D:\Tools\Godot\Godot_v4.8-stable_win64_console.exe'
 .\scripts\test.ps1
-.\scripts\build.ps1
-.\tests\installer.ps1 -GameDir $game
+.\scripts\test.ps1 -Package
+.\scripts\test.ps1 -Package -GameDir $game -Gdre $gdre
 ```
 
-To test the upgrade path, add `-PreviousPck` with the path to a clean 1.0.9 PCK. Both game packages are tested on temporary copies.
-
-The Windows build uses the .NET Framework compiler and writes `SP-Relay-Setup.exe`, `SP-Relay.zip` and `SHA256SUMS.txt` to `dist/`. Both packages contain the same loader and PowerShell installer. GitHub Actions runs offline checks and tests the packaged installer. Full gameplay checks require a separate test project and disposable profile. The integrated self-test changes settings and creates temporary mods.
+- `-Package` builds and smoke-tests the Windows installer. The build uses the .NET Framework compiler and writes `SP-Relay-Setup.exe`, `SP-Relay.zip` and `SHA256SUMS.txt` to `dist/`.
+- `-GameDir` adds install, reinstall, restore and gameplay checks. Start Steam, set `$game` to a clean 1.0.10 game folder and `$gdre` to the path to `gdre_tools.exe`. Godot 4.8 runs the gameplay suite headlessly on a temporary copy with a separate profile. The script removes both after the run.
+- To check the upgrade path, add `-PreviousPck` with the path to a clean 1.0.9 PCK.
 
 [MIT license](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md) · [Security](SECURITY.md)

@@ -180,7 +180,15 @@ static func _extract(path: String, info: Dictionary, stage: String) -> Dictionar
 		var check := Packages.folder(content)
 		if !check.ok:
 			return check
-	if !_available(info.stem) or DirAccess.make_dir_recursive_absolute(ROOT) != OK or DirAccess.rename_absolute(source, dest) != OK:
+	if DirAccess.make_dir_recursive_absolute(ROOT) != OK or !_available(info.stem):
+		return _fail("Could not add the mod. Check the folder and try again.")
+	var moved := DirAccess.rename_absolute(source, dest)
+	# Windows can briefly lock a newly extracted folder. Recheck for conflicts before retrying.
+	if moved == FAILED and OS.has_feature("windows") and !info.single:
+		OS.delay_msec(25)
+		if _available(info.stem):
+			moved = DirAccess.rename_absolute(source, dest)
+	if moved != OK:
 		return _fail("Could not add the mod. Check the folder and try again.")
 	return {"ok": true, "error": "", "id": info.id}
 

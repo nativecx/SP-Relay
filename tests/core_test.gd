@@ -5,7 +5,7 @@ const Packages = preload("res://mods/core/packages.gd")
 const PeerDiagnostics = preload("res://mods/core/peer_diagnostics.gd")
 
 static func run() -> Array:
-	var checks := preload("res://mods/tests/core_data_test.gd").run()
+	var checks := preload("res://tests/core_data_test.gd").run()
 	var check := func(label, ok): checks.append({"name": label, "passed": ok})
 	for row in [["1.2.3", "^1.1", true], ["2.0", "^1.0", false], ["0.3", "^0.2", false], ["1.4", "1.2 - 1.5", true], ["1.2.9", "1.2.x", true], ["1.3", "~1.2", false], ["2.5", ">= 2 <3 || 4", true], ["1.1.0-rc.1", ">=1", false], ["1.0.0", "invalid", false]]:
 		check.call("range " + str(row), D.version_satisfies(row[0], row[1]) == row[2])

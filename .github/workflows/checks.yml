@@ -31,11 +31,6 @@ jobs:
           if ((Get-FileHash $archive).Hash -ne 'A7E86C1DCBF8A1846F5F26C3D35A2BDD222459B5FC74C52F13F4422941E38001') { throw 'Godot checksum mismatch' }
           Expand-Archive -LiteralPath $archive -DestinationPath $dir
           "GODOT=$dir/Godot_v4.8-stable_win64_console.exe" >> $env:GITHUB_ENV
-      - name: Run offline tests
+      - name: Run offline tests and check the packaged Windows installer
         shell: pwsh
-        run: |
-          ./scripts/test.ps1
-          ./scripts/build.ps1
-      - name: Smoke test the packaged Windows installer
-        shell: powershell
-        run: ./tests/setup.ps1
+        run: ./scripts/test.ps1 -Package

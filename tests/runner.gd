@@ -21,7 +21,7 @@ func _bundle_ok() -> bool:
 
 func _clip_ok() -> bool:
 	var path := "user://turn.gltf"
-	if !preload("res://mods/tests/clip_fixture.gd").write_clip(path):
+	if !preload("res://tests/clip_fixture.gd").write_clip(path):
 		return false
 	var doc := GLTFDocument.new()
 	var state := GLTFState.new()
@@ -37,8 +37,8 @@ func _clip_ok() -> bool:
 	return valid
 
 func _initialize() -> void:
-	var results: Array = preload("res://mods/tests/core_test.gd").run()
-	results.append_array(preload("res://mods/tests/zip_install_test.gd").run())
+	var results: Array = preload("res://tests/core_test.gd").run()
+	results.append_array(preload("res://tests/zip_install_test.gd").run())
 	results.append({"name": "Only Local Freedom 1.3.0 is bundled", "passed": _bundle_ok()})
 	results.append({"name": "Generated emote rig and animation import", "passed": _clip_ok()})
 	var failed: int = 0

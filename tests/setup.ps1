@@ -15,6 +15,21 @@ try {
         throw 'Embedded package differs from the release ZIP.'
     }
 } finally { $payload.Dispose() }
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$zip = [IO.Compression.ZipFile]::OpenRead((Join-Path $root 'dist/SP-Relay.zip'))
+try {
+    foreach ($entry in $zip.Entries) {
+        $name = $entry.FullName.Replace('\', '/')
+        if ($name -like 'tests/*' -or $name -like 'src/mods/tests/*' -or $name -like '*/v3_selftest.gd*') {
+            throw "Test file in release ZIP: $name"
+        }
+        if ($name -notlike '*.gd') { continue }
+        $reader = [IO.StreamReader]::new($entry.Open())
+        try {
+            if ($reader.ReadToEnd().Contains('_run_selftest')) { throw "Embedded self-test in release ZIP: $name" }
+        } finally { $reader.Dispose() }
+    }
+} finally { $zip.Dispose() }
 $run = $package.GetMethod('Run', $flags)
 $dir = Join-Path ([IO.Path]::GetTempPath()) ('SP setup test ' + [Guid]::NewGuid().ToString('N'))
 $game = [IO.Path]::Combine($dir, 'Game Copy')
