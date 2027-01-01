@@ -44,6 +44,6 @@ Mods that call the old Human methods `RPC_loot` or `RPC_toggle_flashlight` shoul
 - Added a Windows installer that patches a local PCK, records hashes and supports restore from a verified backup.
 - Added a standalone SP-themed setup app with Steam folder detection, English and Russian controls, and an optional verified GDRE Tools download.
 - Simplified the SP Relay setup app to a compact, single-column layout with the original icon.
-- Kept character support and multiplayer pack diagnostics in the loader. SP Studio is a separate work in progress and its live bridge is excluded from this release.
+- Kept character support and multiplayer pack diagnostics in the loader.
 - Published a Windows setup executable, a PowerShell installation ZIP and SHA-256 checksums.
 - Added standalone bundle checks and disposable integration fixtures for mod interactions and animation playback.

@@ -8,8 +8,6 @@ SP Relay **1.0.3** is an unofficial Windows mod loader for **Standard Procedures
 
 > **AI-assisted project:** all code and most of the documentation in this repository were written by AI under human direction, review and testing.
 
-**SP Studio (WIP)** is a separate project in development. This release excludes Studio and its live bridge.
-
 **Local Freedom 1.3.0** is the only included mod. Press **F9** for settings and **F10** to toggle third person. Try the face camera, field of view, crosshair, damage marker or FPS readout. Menus and lobbies stay at normal speed. Offline levels resume your selected speed. Joining an online lobby resets the slider to 1.0. **F2** opens the console. **F12** disables native Relay mods immediately and schedules imported mods to be off at the next launch.
 
 ## Install on Windows
