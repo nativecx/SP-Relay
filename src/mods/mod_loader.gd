@@ -15,6 +15,8 @@ const LoaderConfig = preload("res://mods/core/loader_config.gd")
 const BuildInfo = preload("res://mods/core/build_info.gd")
 const Dependencies = preload("res://mods/core/dependencies.gd")
 const Packages = preload("res://mods/core/packages.gd")
+const CompatManifest = preload("res://mods/core/compat_manifest.gd")
+const CompatMod = preload("res://mods/core/compat_mod.gd")
 const FEATURES = ["dependency_ranges", "hook_diagnostics", "startup_recovery", "peer_contracts", "profiling", "versioned_data", "package_validation"]
 var data_store := preload("res://mods/core/data_store.gd").new()
 var _recovery := preload("res://mods/core/recovery.gd").new()
@@ -33,6 +35,8 @@ var _failed_scripts: Dictionary = {}  # Only these may use saved source on reloa
 var _kept_previous: Dictionary = {}
 var _peer_diagnostics := preload("res://mods/core/peer_diagnostics.gd").new()
 var _user_order := {}
+var _compat_roots := {}
+var _compat_errors := {}
 const BUILTIN_DIR: String = "res://mods"
 const USER_DIR: String = "user://mods"
 const CONFIG_PATH: String = "user://modloader.cfg"
@@ -236,13 +240,41 @@ var _last_online_session: bool = false
 var _auto_disabled_online: Dictionary = {}
 
 
-func _ready() -> void:
-	process_mode = Node.PROCESS_MODE_ALWAYS
-	var compatibility := BuildInfo.warning(BuildInfo.detected_game())
-	if !compatibility.is_empty():
-		push_warning("[ModLoader] " + compatibility)
-		log_activity("WARN", compatibility, false)
-	_install_autoload_patches()
+func _init() -> void:
+	# Godot adds all configured autoloads before the root enters the tree. Reserve
+	# imported root nodes then, so their scripts can start after Relay and before Main.
+	var tree := Engine.get_main_loop() as SceneTree
+	if tree != null and !tree.root.is_inside_tree():
+		tree.root.child_order_changed.connect(_prepare_compat_roots)
+
+func _prepare_compat_roots() -> void:
+	var root := (Engine.get_main_loop() as SceneTree).root
+	if root.get_node_or_null("ModLoader") != self or !root.has_node("ModNet"): return
+	root.child_order_changed.disconnect(_prepare_compat_roots)
+	if !DirAccess.dir_exists_absolute(USER_DIR): return
+	var settings := LoaderConfig.new(CONFIG_PATH)
+	settings.read_settings()
+	var requested := {}
+	settings.populate("enabled", requested)
+	var folders := DirAccess.get_directories_at(USER_DIR)
+	folders.sort()
+	for folder in folders:
+		var id := "user_" + folder
+		if !requested.get(id, false) or FileAccess.file_exists(USER_DIR.path_join(folder + ".gd")): continue
+		var info := CompatManifest.folder(USER_DIR.path_join(folder))
+		if !info.ok: continue
+		if info.kind == "entry":
+			if !root.has_node("SPModLoader"):
+				var bridge := CompatMod.Bridge.new()
+				bridge.name = "SPModLoader"
+				root.add_child(bridge)
+		elif !root.has_node(info.node_name):
+			var reserved := Node.new()
+			reserved.name = info.node_name
+			_compat_roots[id] = reserved
+			root.add_child(reserved)
+
+func _enter_tree() -> void:
 	DirAccess.make_dir_recursive_absolute(USER_DIR)
 	var startup := _recovery.begin_startup(OS.get_cmdline_user_args())
 	if startup.safe_mode:
@@ -251,6 +283,38 @@ func _ready() -> void:
 		_seed_bundled_user_mods()
 	if !startup.marker_error.is_empty(): push_warning(startup.marker_error)
 	_load_config()
+	_prepare_compat_scripts()
+
+func _prepare_compat_scripts() -> void:
+	if _compat_roots.is_empty() or _recovery.is_safe_mode(): return
+	# Native constructors keep their normal readiness timing. Count candidates
+	# without executing scripts before allowing any imported root to construct.
+	var over_limit := CompatManifest.startup_candidate_count(BUILTIN_DIR, USER_DIR, _recovery, RESERVED_FILES) > Dependencies.MAX_MODS
+	for id: String in _compat_roots:
+		if _recovery.should_skip(id) or !mod_enabled.get(id, false): continue
+		if over_limit:
+			_compat_errors[id] = "Too many mod candidates. Remove unused mods before restarting."
+			continue
+		var folder := USER_DIR.path_join(id.trim_prefix("user_"))
+		var info := CompatManifest.folder(folder)
+		if !info.ok: continue
+		_recovery.update_stage("load", id)
+		var script := CompatMod.load_entry(folder.path_join(info.entry))
+		if script == null:
+			_compat_errors[id] = "Expected a loadable Node script in " + info.entry
+		elif script.get_instance_base_type() != "Node":
+			_compat_errors[id] = "Imported autoloads must extend Node. This script extends " + script.get_instance_base_type()
+		else:
+			_compat_roots[id].set_script(script)
+		_recovery.update_stage("startup")
+
+func _ready() -> void:
+	process_mode = Node.PROCESS_MODE_ALWAYS
+	var compatibility := BuildInfo.warning(BuildInfo.detected_game())
+	if !compatibility.is_empty():
+		push_warning("[ModLoader] " + compatibility)
+		log_activity("WARN", compatibility, false)
+	_install_autoload_patches()
 	# Publish the initialized mod list and save its settings once after startup.
 	_starting = true
 	_discover_mods()
@@ -272,7 +336,16 @@ func _ready() -> void:
 	if SaveSystem != null and SaveSystem.has_signal("keybinds_updated"):
 		SaveSystem.keybinds_updated.connect(func(): _sync_console_input_guard.call_deferred())
 	_last_offline = Network.is_offline_lobby
+	_finish_startup()
+
+func _finish_startup() -> void:
 	_enable_requested_mods()
+	if !get_tree().root.is_node_ready() and mods.any(func(m): return m is CompatMod and _active.has(m.mod_id)):
+		get_tree().root.ready.connect(_complete_startup, CONNECT_ONE_SHOT)
+		return
+	_complete_startup()
+
+func _complete_startup() -> void:
 	_starting = false
 	_notify_mods_changed()
 	_save_config()
@@ -340,7 +413,13 @@ func _reject_mod(id: String, reason: String, script_error := false) -> void:
 	log_activity("WARN", message, false)
 	push_warning("[ModLoader] " + message)
 
-func _discover_mods() -> void:
+func _is_mod_folder(path: String, user: bool) -> bool:
+	if FileAccess.file_exists(path.path_join("mod.gd")): return true
+	return user and (FileAccess.file_exists(path.path_join("mod.json")) or FileAccess.file_exists(path.path_join("autoload.txt")))
+
+func _discover_mods(running: Dictionary = {}) -> void:
+	var prior_warnings := mod_warnings.duplicate(true)
+	var prior_reasons := mod_reasons.duplicate()
 	_rejected.clear()
 	_failed_scripts.clear()
 	_kept_previous.clear()
@@ -348,7 +427,7 @@ func _discover_mods() -> void:
 	mod_reasons.clear()
 	mod_warnings.clear()
 	_mod_validation.clear()
-	var collected: Array = []
+	var collected: Array = running.values()
 	for dir_path: String in [BUILTIN_DIR, USER_DIR]:
 		if dir_path == USER_DIR and _recovery.is_safe_mode(): continue
 		var dir: DirAccess = DirAccess.open(dir_path)
@@ -361,17 +440,19 @@ func _discover_mods() -> void:
 			file_names.append(file_name)
 		file_names.sort()
 		for file_name in file_names:
-			if FileAccess.file_exists(dir_path.path_join(file_name.get_basename()).path_join("mod.gd")):
+			if is_user and running.has("user_" + file_name.get_basename()): continue
+			if _is_mod_folder(dir_path.path_join(file_name.get_basename()), is_user):
 				_reject_mod(("user_" if is_user else "") + file_name.get_basename(),
 					"duplicate mod identifier. Keep either %s or the matching folder." % file_name)
 				continue
 			var m = _load_mod(dir_path.path_join(file_name), file_name.get_basename(), is_user, dir_path)
 			if m != null:
 				collected.append(m)
-		# folder mods: user://mods/<name>/mod.gd (assets live beside it)
+		# Native folder mods take precedence over other metadata in their folder.
 		var folder_names: Array = []
 		for sub in dir.get_directories():
-			if FileAccess.file_exists(dir_path.path_join(sub).path_join("mod.gd")):
+			if is_user and running.has("user_" + sub): continue
+			if _is_mod_folder(dir_path.path_join(sub), is_user):
 				folder_names.append(sub)
 		folder_names.sort()
 		for sub in folder_names:
@@ -380,6 +461,9 @@ func _discover_mods() -> void:
 			if fm != null:
 				collected.append(fm)
 	_apply_mod_plan(collected)
+	for id in running:
+		mod_warnings[id] = prior_warnings.get(id, [])
+		if !str(prior_reasons.get(id, "")).is_empty(): mod_reasons[id] = prior_reasons[id]
 
 func _apply_mod_plan(collected: Array) -> void:
 	mods = _sort_mods(collected)
@@ -409,6 +493,12 @@ func _load_mod(path: String, base_id: String, is_user: bool, mod_dir: String, sc
 		_reject_mod(owner_id, "Invalid mod ID. Shorten the name and use letters, digits, dots, hyphens or underscores.")
 		return null
 	if path == mod_dir.path_join("mod.gd"):
+		if is_user and !FileAccess.file_exists(path):
+			var info := CompatManifest.folder(mod_dir)
+			if !info.ok:
+				_reject_mod(owner_id, info.error)
+				return null
+			return _register_mod(CompatMod.new(info), mod_dir.path_join(info.entry), owner_id, base_id, is_user, mod_dir)
 		var check := Packages.folder(mod_dir)
 		if !check.ok:
 			_reject_mod(owner_id, check.error + ". Repair or reinstall the mod folder.")
@@ -429,6 +519,9 @@ func _instantiate_mod(path: String, owner_id: String, base_id: String, is_user: 
 		_reject_mod(owner_id, "Expected a ModBase script. Extend res://mods/mod_base.gd in %s." % path.get_file(), true)
 		if mod is Node: mod.free()
 		return null
+	return _register_mod(mod, path, owner_id, base_id, is_user, mod_dir, load_start)
+
+func _register_mod(mod, path: String, owner_id: String, base_id: String, is_user: bool, mod_dir: String, load_start := 0):
 	mod.mod_id = owner_id
 	if mod.mod_name == "Unnamed mod":
 		mod.mod_name = base_id.capitalize()
@@ -454,7 +547,7 @@ func _instantiate_mod(path: String, owner_id: String, base_id: String, is_user: 
 			mod._on_config_migrate(stored_ver, wanted_ver)
 		mod_versions[mod.mod_id] = wanted_ver
 		_save_config()
-	_sample(owner_id, "load", load_start)
+	if load_start: _sample(owner_id, "load", load_start)
 	return mod
 
 func _sort_mods(list: Array) -> Array:
@@ -708,17 +801,22 @@ func _handle_panic_key(event: InputEvent) -> bool:
 	return true
 
 func trigger_panic() -> int:
-	## Emergency stop: disables every active mod (calls _on_disable, removes their UI,
-	## saves states as off) and shows a toast. Re-enable mods from the MODS tab when ready.
+	## Foreign autoloads may leave hooks in game nodes. Stop them on restart.
 	var disabled: Array = []
+	var pending := 0
 	for mod in mods.duplicate():
-		if _active.has(mod.mod_id):
+		if mod is CompatMod:
+			if _active.has(mod.mod_id): pending += 1
+			set_mod_enabled(mod.mod_id, false)
+		elif _active.has(mod.mod_id):
 			disabled.append(mod.mod_id)
 			set_mod_enabled(mod.mod_id, false)
 	clear_mouse_overrides()
+	var message := "PANIC: disabled %d mods." % disabled.size()
+	if pending: message += " Restart to stop %d imported mods." % pending
 	if Overlay != null and Overlay.has_method("add_tip_to_queue"):
-		Overlay.add_tip_to_queue("PANIC: all mods disabled (%d). Re-enable them from the MODS menu." % disabled.size())
-	log_activity("CORE", "PANIC: disabled %d mod(s): %s" % [disabled.size(), str(disabled)], false)
+		Overlay.add_tip_to_queue(message)
+	log_activity("CORE", message, false)
 	print("[ModLoader] PANIC â€” disabled %d mod(s): %s" % [disabled.size(), str(disabled)])
 	return disabled.size()
 
@@ -1745,6 +1843,11 @@ func _check_can_enable(mod) -> String:
 func set_mod_enabled(mod_id: String, enabled: bool) -> void:
 	var mod = get_mod(mod_id)
 	if mod == null: return
+	if mod is CompatMod and (!_starting or _active.has(mod_id)):
+		mod_enabled[mod_id] = enabled
+		_save_config()
+		_notify_mods_changed()
+		return
 	if enabled:
 		if _active.has(mod_id): return
 		var reason: String = _check_can_enable(mod)
@@ -1777,7 +1880,18 @@ func set_mod_enabled(mod_id: String, enabled: bool) -> void:
 		var track_user: bool = mod.source_path.begins_with(USER_DIR + "/")
 		if track_user: _recovery.update_stage("enable", mod_id)
 		var enable_start := Time.get_ticks_usec()
-		mod._on_enable()
+		if mod is CompatMod:
+			var failure: String = mod._start_compat()
+			if !failure.is_empty():
+				_recovery.update_stage("startup")
+				_active.erase(mod_id)
+				mod.process_mode = Node.PROCESS_MODE_DISABLED
+				mod_enabled[mod_id] = false
+				mod_reasons[mod_id] = failure
+				log_activity("WARN", "%s: %s" % [mod_id, failure])
+				return
+		else:
+			mod._on_enable()
 		_sample(mod_id, "enable", enable_start)
 		if track_user: _recovery.update_stage("startup")
 		if !_active.has(mod_id) or get_mod(mod_id) != mod: return
@@ -1906,7 +2020,15 @@ func _apply_auto_modded_tag() -> void:
 # ---------------------------------------------------------------- reload + profiles
 
 func _enable_requested_mods() -> void:
+	# Imported autoloads have already entered the tree. Reflect that state before
+	# enabling native mods, whose conflict checks must see these running scripts.
+	if _starting:
+		for mod in mods:
+			var reserved: Node = _compat_roots.get(mod.mod_id)
+			if mod is CompatMod and reserved != null and reserved.get_script() != null:
+				set_mod_enabled(mod.mod_id, true)
 	for mod in mods:
+		if mod is CompatMod and (!_starting or _active.has(mod.mod_id)): continue
 		var wanted: bool = bool(mod_enabled.get(mod.mod_id, mod.default_enabled))
 		mod_enabled.erase(mod.mod_id)
 		set_mod_enabled(mod.mod_id, wanted)
@@ -1937,19 +2059,24 @@ func _restore_script(id: String, path: String, folder: String, source: String):
 	return restored
 
 func reload_mods() -> void:
-	## Hot reload: tears every mod down and re-reads all scripts from disk.
+	## Keep live imported nodes and their descriptors until the next launch.
 	## Saved states, control values and loader settings are kept.
 	_flush_config()
 	capturing_key = false
 	log_activity("CORE", "reloading all mods from disk...", false)
 	_clear_all_mod_ui()
 	var old_scripts: Dictionary = {}
+	var running := {}
 	for mod in mods:
+		if mod is CompatMod:
+			if _active.has(mod.mod_id): running[mod.mod_id] = mod
+			continue
 		var old_res = mod.get_script()
 		old_scripts[mod.mod_id] = {"source": (old_res as GDScript).source_code if old_res is GDScript else "", "path": mod.source_path, "dir": mod.mod_dir}
 	mod_logs.clear()
 	_event_counts.clear()
 	for mod in mods:
+		if running.has(mod.mod_id): continue
 		var was_active: bool = _active.has(mod.mod_id)
 		if was_active:
 			_active.erase(mod.mod_id)
@@ -1961,10 +2088,10 @@ func reload_mods() -> void:
 		mod.queue_free()
 	mods.clear()
 	mod_controls.clear()
-	_active.clear()
+	for id in running: mod_controls[id] = []
 	mod_enabled.merge(_auto_disabled, true)
 	_auto_disabled.clear()
-	_discover_mods()
+	_discover_mods(running)
 	# a mod whose new script failed to load keeps running its previous script instead of vanishing
 	for id in _failed_scripts.keys():
 		if !old_scripts.has(id): continue
@@ -1986,6 +2113,9 @@ func reload_mod(mod_id: String) -> bool:
 	## was enabled. Every other mod keeps running untouched. Logs for this mod are cleared.
 	_flush_config()
 	var old = get_mod(mod_id)
+	if old is CompatMod:
+		log_activity("WARN", "Restart the game to reload " + mod_id, false)
+		return false
 	if old == null:
 		log_activity("WARN", "reload_mod: unknown mod '%s'" % mod_id, false)
 		return false
@@ -2087,6 +2217,9 @@ func apply_profile(profile_name: String, partial: bool = false) -> bool:
 				mod_states[id] = merged
 			else:
 				mod_states[id] = new_values[id].duplicate(true)
+		if mod is CompatMod:
+			if !partial or new_enabled.has(id): mod_enabled[id] = want
+			continue
 		if want and !_active.has(id):
 			mod_enabled.erase(id)
 			set_mod_enabled(id, true)

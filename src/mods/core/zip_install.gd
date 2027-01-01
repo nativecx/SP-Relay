@@ -1,6 +1,7 @@
 extends RefCounted
 ## Install one trusted mod per archive. Nothing is discovered until the final rename.
 const Packages = preload("res://mods/core/packages.gd")
+const Compat = preload("res://mods/core/compat_manifest.gd")
 const IDs = preload("res://mods/core/dependencies.gd")
 const ROOT := "user://mods"
 const MAX_BYTES := 128 * 1024 * 1024
@@ -87,11 +88,16 @@ static func inspect(path: String) -> Dictionary:
 		return index
 	var files := {}
 	var folders := {}
+	var descriptor := ""
 	for name: String in index.sizes:
 		if name.ends_with("/"):
 			folders[name.trim_suffix("/").to_lower()] = true
 			continue
 		files[name] = index.sizes[name]
+		if Compat.is_descriptor(name):
+			if !descriptor.is_empty():
+				return _fail("Choose one mod with either mod.json or autoload.txt.")
+			descriptor = name
 		var parent := name.get_base_dir()
 		while !parent.is_empty():
 			folders[parent.to_lower()] = true
@@ -101,33 +107,50 @@ static func inspect(path: String) -> Dictionary:
 	var first: String = files.keys()[0]
 	var single := files.size() == 1 and !first.contains("/") and first.ends_with(".gd") and first != "mod.gd"
 	var prefix := ""
+	var compat := {}
 	var stem := path.get_file().get_basename().trim_prefix("user_")
 	if single:
 		stem = first.get_basename()
+	elif !descriptor.is_empty():
+		var layout := Compat.archive(path, files, descriptor)
+		if !layout.ok:
+			return layout
+		prefix = layout.prefix
+		stem = layout.stem
+		compat = layout.compat
 	elif !files.has("mod.gd"):
 		stem = first.get_slice("/", 0)
 		prefix = stem + "/"
 		if !files.has(prefix + "mod.gd"):
-			return _fail("Expected mod.gd or one standalone .gd script.")
+			return _fail("Expected a Relay mod or mods/<name>/mod.json or autoload.txt.")
 	if !Packages.safe(stem) or !IDs.valid_id("user_" + stem):
 		return _fail("Use a short mod name with letters, numbers, dots, dashes or underscores.")
 	if !_available(stem):
 		return _fail("Cannot install %s. Check the mods folder for an existing copy." % stem)
 	var entries := {}
+	var total := 0
 	for name: String in files:
-		if !name.begins_with(prefix) or folders.has(name.to_lower()):
+		if folders.has(name.to_lower()):
+			return _fail("Choose an archive containing just one mod.")
+		if !name.begins_with(prefix):
+			if !compat.is_empty():
+				continue
 			return _fail("Choose an archive containing just one mod.")
 		var relative := name.trim_prefix(prefix)
 		if relative in ["items.json", "characters.json"] and files[name] > 1048576:
 			return _fail("Manifest is too large.")
 		entries[name] = relative
-	if files[first if single else prefix + "mod.gd"] == 0:
+		total += files[name]
+	if compat.is_empty() and files[first if single else prefix + "mod.gd"] == 0:
 		return _fail("The mod script is empty.")
 	var digest := FileAccess.get_sha256(path)
 	if digest.is_empty():
 		return _fail("Could not verify the ZIP file.")
-	return {"ok": true, "error": "", "id": "user_" + stem, "count": files.size(), "digest": digest,
-		"stem": stem, "single": single, "entries": entries, "total": index.total, "sizes": index.sizes}
+	var result := {"ok": true, "error": "", "id": "user_" + stem, "count": entries.size(), "digest": digest,
+		"stem": stem, "single": single, "entries": entries, "total": total, "sizes": index.sizes}
+	if !compat.is_empty():
+		result.compat = compat
+	return result
 
 static func install(path: String, digest: String) -> Dictionary:
 	var info := inspect(path)
@@ -156,6 +179,7 @@ static func _extract(path: String, info: Dictionary, stage: String) -> Dictionar
 	for name in names:
 		if !info.sizes.has(name):
 			return _fail("Invalid ZIP filename.")
+	var remaining := MAX_BYTES
 	for name: String in info.entries:
 		var target := content.path_join(info.entries[name])
 		if DirAccess.make_dir_recursive_absolute(target.get_base_dir()) != OK:
@@ -163,6 +187,16 @@ static func _extract(path: String, info: Dictionary, stage: String) -> Dictionar
 		var bytes := zip.read_file(name)
 		if bytes.size() != info.sizes[name]:
 			return _fail("Could not unpack " + name)
+		if info.has("compat") and name.ends_with(".gd"):
+			var script := bytes.get_string_from_utf8()
+			if bytes.has(0) or (!bytes.is_empty() and script.is_empty()):
+				return _fail("Expected a plain UTF-8 script: " + name)
+			var relocated := Compat.relocate(script, info.stem)
+			if relocated != script:
+				bytes = relocated.to_utf8_buffer()
+		remaining -= bytes.size()
+		if bytes.size() > MAX_ENTRY or remaining < 0:
+			return _fail("The installed files exceed the ZIP size limits.")
 		var output := FileAccess.open(target, FileAccess.WRITE)
 		if output == null or (!bytes.is_empty() and !output.store_buffer(bytes)):
 			return _fail("Cannot write " + name)
@@ -177,7 +211,7 @@ static func _extract(path: String, info: Dictionary, stage: String) -> Dictionar
 		source = content.path_join(info.stem + ".gd")
 		dest += ".gd"
 	else:
-		var check := Packages.folder(content)
+		var check := Compat.folder(content, info.stem) if info.has("compat") else Packages.folder(content)
 		if !check.ok:
 			return check
 	if DirAccess.make_dir_recursive_absolute(ROOT) != OK or !_available(info.stem):

@@ -4,13 +4,13 @@
 
 [Download SP Relay](https://github.com/nativecx/SP-Relay/releases/latest) · [Русский](README.ru.md) · [Changes](CHANGELOG.md) · [Contributing](CONTRIBUTING.md)
 
-SP Relay **1.0.2** is an unofficial Windows mod loader for **Standard Procedures 1.0.10** only. It supports user mods and character, item and emote packs.
+SP Relay **1.0.3** is an unofficial Windows mod loader for **Standard Procedures 1.0.10** only. It supports user mods and character, item and emote packs.
 
 > **AI-assisted project:** all code and most of the documentation in this repository were written by AI under human direction, review and testing.
 
 **SP Studio (WIP)** is a separate project in development. This release excludes Studio and its live bridge.
 
-**Local Freedom 1.3.0** is the only included mod. Press **F9** for settings and **F10** to toggle third person. Try the face camera, field of view, crosshair, damage marker or FPS readout. Menus and lobbies stay at normal speed. Offline levels resume your selected speed. Joining an online lobby resets the slider to 1.0. **F2** opens the console and **F12** disables active mods.
+**Local Freedom 1.3.0** is the only included mod. Press **F9** for settings and **F10** to toggle third person. Try the face camera, field of view, crosshair, damage marker or FPS readout. Menus and lobbies stay at normal speed. Offline levels resume your selected speed. Joining an online lobby resets the slider to 1.0. **F2** opens the console. **F12** disables native Relay mods immediately and schedules imported mods to be off at the next launch.
 
 ## Install on Windows
 
@@ -25,7 +25,7 @@ The setup executable is unsigned, so Windows may display a SmartScreen warning. 
 
 ## Upgrade from Standard Procedures 1.0.9
 
-Let Steam finish updating the game to **1.0.10**. Leave the old backup and install record beside the PCK. Close the game, open SP Relay **1.0.2** Setup and select **Install**. If you prefer PowerShell, run the install command below without `-Restore` instead.
+Let Steam finish updating the game to **1.0.10**. Leave the old backup and install record beside the PCK. Close the game, open SP Relay **1.0.3** Setup and select **Install**. If you prefer PowerShell, run the install command below without `-Restore` instead.
 
 Once Setup verifies the 1.0.9 backup against its record and recognizes a clean 1.0.10 game, it keeps the old pair in a new `SP-Relay-backup-1.0.9-<id>` folder beside the PCK. It creates a fresh backup and record for 1.0.10. Future restores use this new backup.
 
@@ -50,6 +50,18 @@ Place trusted scripts or folders with `mod.gd` under `%APPDATA%\Godot\app_userda
 
 The loader mounts `src/mods/` as `res://mods/`. See `mod_base.gd` for the mod interface and `mod_loader.gd` for the API 8 contract.
 
+### Downloaded Nexus mods
+
+Open **F9 → Mods → Install ZIP** and select the original ZIP downloaded from Nexus. Review the detected mod and confirm **Install for next launch**, then restart the game. Use **Next launch** in the mod's Relay page to enable or disable it for the next game session. Configure the mod through its own menus and controls.
+
+The importer accepts one script mod under `mods/<folder>/` with either `mod.json` declaring one `entry` or one `autoloads` item, or an `autoload.txt` declaring one autoload. Imported autoload scripts must extend `Node`. Packages with additional dependencies, multiple mods or custom asset files need further compatibility work.
+
+Third-party mods are separate downloads and are excluded from Relay release assets. The downloaded More VIPs 0.1.9, Movement Plus 0.6.6 and Spectating Overhaul archives passed a combined offline-practice smoke test. Checks covered startup, VIP menu registration and saving, Movement Plus settings, and preservation across native reloads. Individual movement abilities and spectator camera behavior still need gameplay testing. Spectating Overhaul's script identifies itself as 0.4.5, but its archive has no version manifest, so Relay displays **Unknown version**.
+
+Relay stores imported files in the user mods folder above. It adjusts script literals beginning with the mod's own `res://mods/<folder>/` prefix to that user folder. It skips bundled loaders and leaves `override.cfg` untouched. Review third-party scripts before installation. They run with your Windows account's permissions and can affect multiplayer. Multiplayer stability of these imported mods still needs testing.
+
+Imported scripts stay loaded for the current session. Restart to apply enable, disable or reload changes. **F12** queues their shutdown for the next launch, so restart to stop them. Native Relay mods keep their immediate toggles and reloads. Imported autoloads start before native mods are enabled and take precedence if a native mod declares a conflict. Relay leaves that native mod inactive and reports the reason in Diagnostics. This feature imports local downloads and does not synchronize mod files between lobby players. Generic Network extensions containing relative script imports are unsupported.
+
 ## Quick panel
 
 **F9** uses the game's own theme. Choose **Mods** to change settings, reload a mod or review a ZIP before installation. Your selected mod stays open when you switch tabs.
@@ -60,7 +72,7 @@ The loader mounts `src/mods/` as `res://mods/`. See `mod_base.gd` for the mod in
 
 Open **F9 → Diagnostics** to see why Relay skipped a mod. If Relay detects an unsupported game version or cannot identify it, it shows a warning and continues loading. Setup still requires Standard Procedures 1.0.10.
 
-### Startup recovery (unreleased)
+### Startup recovery
 
 If startup stops partway through, Relay starts in safe mode next time and skips all user mods for that session. Open **F9 → Diagnostics**. If Relay was loading or enabling a user mod, its ID appears as a clue. The mod may be unrelated to the interruption.
 

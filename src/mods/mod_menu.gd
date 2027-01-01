@@ -23,6 +23,8 @@ var _pages := TabContainer.new()
 var _picker: FileDialog
 var _review: VBoxContainer
 var _summary: Label
+var _install_warning: Label
+var _install_button: Button
 var _pending_path := ""
 var _pending_digest := ""
 var _select_after_reload := ""
@@ -58,6 +60,23 @@ static func tab_title_for(mod) -> String:
 	if title.is_empty():
 		title = str(mod.mod_id)
 	return title
+
+static func version_and_author(mod) -> String:
+	var version := "v%s" % mod.mod_version
+	if mod.has_method("_start_compat"):
+		if mod.mod_version == "0.0.0": version = "Unknown version"
+		if mod.mod_author == "unknown": return version
+	return "%s · %s" % [version, mod.mod_author]
+
+static func startup_note(active: bool, requested: bool, font_size: int) -> Label:
+	var status := "Running now." if active else "Currently off."
+	if active != requested:
+		status += " Restart the game to turn this mod %s." % ("on" if requested else "off")
+	else:
+		status += " Changes take effect after a game restart."
+	var note := Relay.label(status, font_size)
+	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	return note
 
 static func build_control_row(loader_node: Node, mod_id: String, def: Dictionary, widgets: Dictionary, capture_cb: Callable, font_size: int = 0) -> Control:
 	## Shared builder for one control definition. widgets is the per-mod
@@ -592,15 +611,16 @@ func _build_review(outer: VBoxContainer) -> void:
 	_summary.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_summary.max_lines_visible = 6
 	_review.add_child(_summary)
-	var warning := Relay.label("Only install mods you trust. Scripts run with your Windows account’s permissions. Installing reloads all mods and may enable this one immediately.", 15, Relay.DIM)
-	warning.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_review.add_child(warning)
+	_install_warning = Relay.label("", 15, Relay.DIM)
+	_install_warning.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_review.add_child(_install_warning)
 	var buttons := HBoxContainer.new()
 	buttons.alignment = BoxContainer.ALIGNMENT_END
 	buttons.add_theme_constant_override("separation", 10)
 	_review.add_child(buttons)
 	buttons.add_child(Relay.button("Cancel", _cancel_install))
-	buttons.add_child(Relay.button("Install and reload", _confirm_install))
+	_install_button = Relay.button("", _confirm_install)
+	buttons.add_child(_install_button)
 
 func _show_folder() -> void:
 	if DirAccess.make_dir_recursive_absolute(loader.USER_DIR) != OK or OS.shell_open(ProjectSettings.globalize_path(loader.USER_DIR)) != OK:
@@ -615,7 +635,10 @@ func _reload_all() -> void:
 	_cancel_key_capture()
 	loader.reload_mods()
 	var issues := _diagnostics.refresh_mods()
-	_message("Reloaded %d mods." % loader.mods.size() if issues == 0 else "")
+	var message := "Reloaded %d mods." % loader.mods.size()
+	if loader.mods.any(func(mod): return mod.has_method("_start_compat")):
+		message = "Reloaded native mods. Restart to reload imported mods."
+	_message(message if issues == 0 else "")
 
 func _choose_zip() -> void:
 	_cancel_key_capture()
@@ -643,6 +666,15 @@ func _preview_zip(path: String) -> void:
 	_pending_path = path
 	_pending_digest = info.digest
 	_summary.text = "%s\n%s\n%d file(s)   ·   %s unpacked" % [info.id, path.get_file(), info.count, String.humanize_size(info.total)]
+	_install_warning.text = "Only install mods you trust. Scripts run with your Windows account’s permissions and can affect multiplayer.\n\n"
+	if info.has("compat"):
+		var format_label := "Autoload" if info.compat.kind == "autoload" else "SPModLoader entry"
+		_summary.text = "%s   ·   %s\n" % [format_label, info.compat.node_name] + _summary.text
+		_install_warning.text += "Relay reloads native mods now and starts this mod on the next game launch. It skips bundled loaders and leaves override.cfg untouched."
+		_install_button.text = "INSTALL FOR NEXT LAUNCH"
+	else:
+		_install_warning.text += "Installing reloads native mods and may enable this one immediately."
+		_install_button.text = "INSTALL AND RELOAD"
 	_pages.hide()
 	_review.show()
 
@@ -664,14 +696,20 @@ func _confirm_install() -> void:
 		return
 	var id: String = result.id
 	loader.reload_mods()
-	if loader.get_mod(id) == null:
+	var mod = loader.get_mod(id)
+	if mod == null:
 		_message("Installed. " + Diagnostics.load_failure(loader.get_dependency_plan(), id), true)
 		return
 	_select_after_reload = id
 	on_mods_changed()
+	var imported: bool = mod.has_method("_start_compat")
+	if imported:
+		loader.set_mod_enabled(id, true)
 	var reason: String = loader.get_mod_reason(id)
 	if !reason.is_empty():
 		_message("Installed %s. %s" % [id, reason], true)
+	elif imported:
+		_message("Installed %s. Restart the game to apply your selection." % id)
 	else:
 		_message("Installed %s." % id)
 
@@ -721,6 +759,7 @@ func rebuild() -> void:
 func _build_mod_page(mod) -> Control:
 	var mod_id: String = mod.mod_id
 	var enabled: bool = loader.is_mod_enabled(mod_id)
+	var imported: bool = mod.has_method("_start_compat")
 	_widgets[mod_id] = {}
 	var widgets: Dictionary = _widgets[mod_id]
 	var page := VBoxContainer.new()
@@ -732,12 +771,12 @@ func _build_mod_page(mod) -> Control:
 	head.add_theme_constant_override("separation", 10)
 	page.add_child(head)
 	var toggle := CheckButton.new()
-	toggle.text = "Enabled" if enabled else "Disabled"
+	toggle.text = "Next launch" if imported else ("Enabled" if enabled else "Disabled")
 	toggle.add_theme_font_size_override("font_size", 18)
-	toggle.button_pressed = enabled
+	toggle.button_pressed = bool(loader.mod_enabled.get(mod_id, false)) if imported else enabled
 	toggle.toggled.connect(func(on: bool): loader.set_mod_enabled(mod_id, on))
 	head.add_child(toggle)
-	var author := Relay.label("v%s  ·  %s" % [mod.mod_version, mod.mod_author], 15, Relay.DIM)
+	var author := Relay.label(version_and_author(mod), 15, Relay.DIM)
 	author.tooltip_text = author.text
 	author.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	author.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
@@ -745,9 +784,10 @@ func _build_mod_page(mod) -> Control:
 	var details := Relay.button("Details")
 	details.toggle_mode = true
 	head.add_child(details)
-	head.add_child(Relay.button("Reload", func():
-		var ok: bool = loader.reload_mod(mod_id)
-		_message("Mod reloaded." if ok else Diagnostics.load_failure(loader.get_dependency_plan(), mod_id), !ok)))
+	if !imported:
+		head.add_child(Relay.button("Reload", func():
+			var ok: bool = loader.reload_mod(mod_id)
+			_message("Mod reloaded." if ok else Diagnostics.load_failure(loader.get_dependency_plan(), mod_id), !ok)))
 	page.add_child(HSeparator.new())
 	var scroll := ScrollContainer.new()
 	scroll.name = "SettingsScroll"
@@ -758,6 +798,8 @@ func _build_mod_page(mod) -> Control:
 	body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	body.add_theme_constant_override("separation", 12)
 	scroll.add_child(body)
+	if imported:
+		body.add_child(startup_note(enabled, toggle.button_pressed, 16))
 
 	var about := VBoxContainer.new()
 	about.add_theme_constant_override("separation", 8)

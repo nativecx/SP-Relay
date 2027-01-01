@@ -179,9 +179,10 @@ func _build_shell() -> void:
 	panel_key_button = _key_button(loader.get_panel_key_name(), 120)
 	keys_row.add_child(panel_key_button)
 	panel_key_button.pressed.connect(func(): _begin_key_capture(LOADER_CAPTURE_ID, "quick_panel_key", panel_key_button))
-	keys_row.add_child(_key_label("Panic key", "Press in-game to disable every mod immediately"))
+	var panic_hint := "Disable native mods immediately. Restart the game to stop imported mods."
+	keys_row.add_child(_key_label("Panic key", panic_hint))
 	panic_key_button = _key_button(loader.get_panic_key_name(), 120)
-	panic_key_button.tooltip_text = "Emergency stop: disables all active mods at once, in-game"
+	panic_key_button.tooltip_text = panic_hint
 	keys_row.add_child(panic_key_button)
 	panic_key_button.pressed.connect(func(): _begin_key_capture(LOADER_CAPTURE_ID, "panic_key", panic_key_button))
 	keys_row.add_child(_key_label("Debug console key", "Opens the ModLoader debug console in-game"))
@@ -230,7 +231,7 @@ func _build_shell() -> void:
 	profiles_row.add_child(spacer2)
 	var reload_btn: Button = Button.new()
 	reload_btn.text = "RELOAD MODS"
-	reload_btn.tooltip_text = "Re-read every mod script from disk without restarting"
+	reload_btn.tooltip_text = "Reload native mods. Imported mods need a game restart."
 	reload_btn.pressed.connect(func(): loader.reload_mods())
 	profiles_row.add_child(reload_btn)
 
@@ -288,6 +289,7 @@ func rebuild() -> void:
 func _build_mod_page(mod) -> Control:
 	var mod_id: String = mod.mod_id
 	var enabled: bool = loader.is_mod_enabled(mod_id)
+	var imported: bool = mod.has_method("_start_compat")
 	_widgets[mod_id] = {}
 	var widgets: Dictionary = _widgets[mod_id]
 
@@ -305,25 +307,32 @@ func _build_mod_page(mod) -> Control:
 	var head: HBoxContainer = HBoxContainer.new()
 	box.add_child(head)
 	var toggle: CheckButton = CheckButton.new()
-	toggle.text = "Enabled"
-	toggle.button_pressed = enabled
+	toggle.text = "Next launch" if imported else "Enabled"
+	toggle.button_pressed = bool(loader.mod_enabled.get(mod_id, false)) if imported else enabled
 	head.add_child(toggle)
 	toggle.toggled.connect(func(on: bool): loader.set_mod_enabled(mod_id, on))
 	var spacer: Control = Control.new()
 	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	head.add_child(spacer)
 	var sub_label: Label = Label.new()
-	sub_label.text = "v%s · %s · %s" % [mod.mod_version, mod.mod_author, mod_id]
+	sub_label.text = "%s · %s" % [MENU.version_and_author(mod), mod_id]
+	if imported:
+		sub_label.tooltip_text = sub_label.text
+		sub_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		sub_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	sub_label.add_theme_font_size_override("font_size", 12)
 	sub_label.add_theme_color_override("font_color", COLOR_DIM)
 	sub_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	head.add_child(sub_label)
-	var reload_btn: Button = Button.new()
-	reload_btn.text = "RELOAD"
-	reload_btn.tooltip_text = "Hot-reload this mod from disk (other mods keep running)"
-	reload_btn.add_theme_font_size_override("font_size", 12)
-	reload_btn.pressed.connect(func(): loader.reload_mod(mod_id))
-	head.add_child(reload_btn)
+	if imported:
+		box.add_child(MENU.startup_note(enabled, toggle.button_pressed, 13))
+	else:
+		var reload_btn: Button = Button.new()
+		reload_btn.text = "RELOAD"
+		reload_btn.tooltip_text = "Hot-reload this mod from disk (other mods keep running)"
+		reload_btn.add_theme_font_size_override("font_size", 12)
+		reload_btn.pressed.connect(func(): loader.reload_mod(mod_id))
+		head.add_child(reload_btn)
 
 	if !mod.mod_description.is_empty():
 		var desc: Label = Label.new()

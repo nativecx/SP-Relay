@@ -1,7 +1,10 @@
 # Changelog
 
-## Unreleased
+## 1.0.3 — 2027-01-01
 
+- Added local ZIP import for standalone script mods using `mods/<folder>/mod.json` with one entry or autoload, or `autoload.txt`. Import skips bundled loaders and `override.cfg`, preserves the user mod folder and relocates the mod's own resource path literals.
+- Third-party mods are separate downloads and are excluded from release assets. More VIPs 0.1.9, Movement Plus 0.6.6 and the downloaded Spectating Overhaul archive passed combined offline-practice smoke tests. Multiplayer and individual movement and spectator behavior still need gameplay testing. Mod files are not synchronized between players.
+- Added next-launch controls for imported mods in F9, the main Mods page and the console. Imported scripts remain loaded until restart, including after native reloads. F12 disables native mods immediately and schedules imported mods to be off at the next launch.
 - Added **Skip** and **Restore** in **F9 → Diagnostics** after interrupted startup. Relay can skip a user mod before its script runs and preserves its files and settings.
 - Fixed config backup recovery, kept update checks off after a fallback and prevented writes to newer config schemas. Invalid profile entries and duplicate loader hotkeys are handled on load.
 - Split debug status, hooks, timers and configuration into core modules while retaining the API 8 entry points.

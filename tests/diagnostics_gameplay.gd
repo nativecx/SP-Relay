@@ -53,3 +53,36 @@ static func run(loader: Node, report: Array) -> void:
 	if exported: DirAccess.remove_absolute(path)
 	menu._pages.current_tab = 0
 	check.call("Back to mods preserves manager tabs", !page.visible and menu._manager.visible and menu.tabs.get_tab_count() == loader.mods.size())
+	var compat_path := "user://panel_compat_preview.zip"
+	var compat_folder := "user://mods/panel_compat"
+	var compat_id := "user_panel_compat"
+	var proof := "user://panel_compat_executed"
+	var fixture := "extends Node\nfunc _init():\n\tFileAccess.open('%s', FileAccess.WRITE).store_string('executed')\n" % proof
+	var entry := {"id": "PanelCompat", "name": "Panel Compatibility", "entry": "main.gd"}
+	var compat_written := zip._write_zip(compat_path, {"mods/panel_compat/main.gd": fixture,
+		"mods/panel_compat/mod.json": JSON.stringify(entry)})
+	menu._preview_zip(compat_path)
+	check.call("import preview explains restart and skipped override before consent", compat_written and menu._review.visible
+		and menu._install_button.text == "INSTALL FOR NEXT LAUNCH" and menu._install_warning.text.contains("override.cfg")
+		and menu._summary.text.contains("PanelCompat") and !DirAccess.dir_exists_absolute(compat_folder))
+	menu._confirm_install()
+	await loader.get_tree().process_frame
+	await loader.get_tree().process_frame
+	var imported = loader.get_mod(compat_id)
+	check.call("confirming imported ZIP queues startup without executing its script", imported != null
+		and loader.mod_enabled.get(compat_id, false) and !loader.is_mod_enabled(compat_id) and !FileAccess.file_exists(proof)
+		and menu._notice.text.contains("Restart"))
+	var selected: Control = menu.tabs.get_current_tab_control()
+	var toggle_ok := false
+	if selected != null and selected.get_meta("mod_id", "") == compat_id:
+		for toggle in selected.find_children("*", "CheckButton", true, false):
+			if toggle.text == "Next launch" and toggle.button_pressed: toggle_ok = true
+	check.call("imported panel shows the queued launch state", toggle_ok)
+	loader.set_mod_enabled(compat_id, false)
+	loader._remove_dir_recursive_absolute(compat_folder)
+	DirAccess.remove_absolute(compat_path)
+	loader.reload_mods()
+	# Let the queued panel rebuild and retired controls finish before the next
+	# test captures widget references that it will use across frames.
+	await loader.get_tree().process_frame
+	await loader.get_tree().process_frame

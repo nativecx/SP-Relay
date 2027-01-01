@@ -848,6 +848,7 @@ func _run_selftest() -> void:
 	await get_tree().process_frame
 	var probe_removed: bool = get_mod(probe_id) == null
 	report.append(["hot reload keeps the previous version when a new script is broken", probe_active0 and single_kept and all_kept and fixed_ok and probe_removed, "active=%s single_kept=%s all_kept=%s fixed=%s removed=%s" % [str(probe_active0), str(single_kept), str(all_kept), str(fixed_ok), str(probe_removed)]])
+	await preload("res://tests/compat_gameplay.gd").run(self, report)
 	await preload("res://tests/recovery_gameplay.gd").run(self, report)
 	await preload("res://tests/performance_gameplay.gd").reload_stress(self, report)
 

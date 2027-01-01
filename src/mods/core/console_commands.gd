@@ -7,8 +7,8 @@ const HELP_TEXT := """commands:
   help                        this list
   status                      full debugger status (same as right pane)
   mods                        list mods (on/off, reason, control count)
-  mods on|off <id>            enable / disable a mod
-  mods reload [id|all]        hot-reload one mod or all from disk
+  mods on|off <id>            toggle a mod (imported mods change on restart)
+  mods reload [id|all]        hot-reload native mods from disk
   items                       list registered custom items (item packs)
   items spawn <key> [x y z]   spawn a custom item (default: in front of you)
   items remove <object_id>    remove a spawned item (synced)
@@ -27,7 +27,7 @@ const HELP_TEXT := """commands:
   clear                       clear the activity feed
   echo <text>                 print text back
   publish <topic> [payload]   publish on the inter-mod bus
-  panic                       disable every active mod (same as panic key)
+  panic                       disable mods (restart to stop imported mods)
   profiles                    list saved profiles
   dump [name]                 write status + activity log to user://modloader_console_dump.txt"""
 
@@ -125,6 +125,8 @@ func _execute(cmd: String, rest: PackedStringArray, raw: String) -> String:
 			return "published '%s' -> %d subscriber(s)" % [topic, reached]
 		"panic":
 			var n: int = _loader.trigger_panic()
+			if _loader.mods.any(func(mod): return _is_imported(mod) and _loader.is_mod_enabled(mod.mod_id)):
+				return "PANIC: disabled %d mod(s). Restart the game to stop imported mods." % n
 			return "PANIC: disabled %d mod(s)" % n
 		"profiles":
 			var names: Array = _loader.get_profile_names()
@@ -298,6 +300,12 @@ func _console_spawn_point() -> Vector3:
 			return player.camera.global_position - player.camera.global_transform.basis.z * 1.4
 	return Vector3.ZERO
 
+static func _is_imported(mod) -> bool:
+	return mod is Node and mod.has_method("_start_compat")
+
+func _next_launch(id: String) -> String:
+	return "next launch: %s" % ("on" if _loader.mod_enabled.get(id, false) else "off")
+
 func _cmd_mods(rest: PackedStringArray) -> String:
 	if !rest.is_empty():
 		var sub := rest[0].to_lower()
@@ -308,7 +316,11 @@ func _cmd_mods(rest: PackedStringArray) -> String:
 		if sub == "reload":
 			if rest.size() < 2 or rest[1].to_lower() == "all":
 				_loader.reload_mods()
+				if _loader.mods.any(_is_imported):
+					return "reloaded native mods. Restart the game to reload imported mods."
 				return "reloaded all mods (%d)" % _loader.mods.size()
+			if _is_imported(_loader.get_mod(rest[1])):
+				return "Restart the game to reload '%s'." % rest[1]
 			if _loader.reload_mod(rest[1]):
 				return "reloaded mod '%s'" % rest[1]
 			return Diagnostics.load_failure(_loader.get_dependency_plan(), rest[1])
@@ -321,6 +333,8 @@ func _cmd_mods(rest: PackedStringArray) -> String:
 		var reason: String = _loader.get_mod_reason(id)
 		var ctrl_n: int = _loader.mod_controls.get(id, []).size()
 		var line: String = "[%s] %s v%s (%s) controls=%d" % [state, id, str(mod.mod_version), str(mod.mod_name), ctrl_n]
+		if _is_imported(mod):
+			line += "  " + _next_launch(id)
 		if !reason.is_empty():
 			line += "  reason: " + reason
 		lines.append(line)
@@ -329,8 +343,12 @@ func _cmd_mods(rest: PackedStringArray) -> String:
 	return "(no mods loaded)" if lines.is_empty() else "\n".join(lines)
 
 func _cmd_mods_toggle(id: String, want: bool) -> String:
-	if _loader.get_mod(id) == null:
+	var mod = _loader.get_mod(id)
+	if mod == null:
 		return "unknown mod '%s'" % id
+	if _is_imported(mod):
+		_loader.set_mod_enabled(id, want)
+		return "'%s' currently %s, %s" % [id, "on" if _loader.is_mod_enabled(id) else "off", _next_launch(id)]
 	if want and _loader.is_mod_enabled(id):
 		return "'%s' is already enabled" % id
 	if !want and !_loader.is_mod_enabled(id):
@@ -353,6 +371,8 @@ func _cmd_get(mod_id: String, key: String) -> String:
 		return "%s.%s = %s (type=%s default=%s)" % [mod_id, key, _loader._compact_value(val), str(def.get("type", "?")), _loader._compact_value(def.get("default"))]
 	var lines := PackedStringArray()
 	lines.append("%s v%s (%s) active=%s" % [mod_id, str(mod.mod_version), str(mod.mod_name), str(_loader.is_mod_enabled(mod_id))])
+	if _is_imported(mod):
+		lines.append("  " + _next_launch(mod_id))
 	for def2 in _loader.mod_controls.get(mod_id, []):
 		var d: Dictionary = def2
 		var k: String = str(d.get("key", ""))

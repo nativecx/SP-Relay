@@ -39,10 +39,10 @@ if ($process.ExitCode -ne 0 -or !(Test-Path -LiteralPath $pack)) {
     Get-Content -LiteralPath "$game/pack.log","$game/pack.err" | Select-Object -Last 12
     throw 'Could not create the gameplay test package.'
 }
-function Invoke-GameplayTest([string]$Name, [string]$RunProfile, [string]$UserArgs) {
+function Invoke-GameplayTest([string]$Name, [string]$RunProfile, [string]$UserArgs, [string]$LogName = $Name) {
     Set-Content -LiteralPath "$game/override.cfg" -Encoding ascii -Value '[autoload]',('ModLoader="*res://tests/' + $Name + '.gd"')
     $oldProfile = $env:SP_RELAY_TEST_PROFILE
-    $log = Join-Path $RunProfile "$Name.log"
+    $log = Join-Path $RunProfile "$LogName.log"
     try {
         $env:APPDATA = $RunProfile
         $env:LOCALAPPDATA = $RunProfile
@@ -60,9 +60,9 @@ function Invoke-GameplayTest([string]$Name, [string]$RunProfile, [string]$UserAr
         $env:SP_RELAY_TEST_PROFILE = $oldProfile
     }
     $lines = Get-Content -LiteralPath $log
-    $errors = @($lines -match 'SCRIPT ERROR|Steam failed to initialize|\[SELFTEST] FAIL|\[BENCHMARK] FAIL')
+    $errors = @($lines -match 'SCRIPT ERROR|Steam failed to initialize|\[SELFTEST] FAIL|\[BENCHMARK] FAIL|COMPAT_FAIL|Parent node is busy setting up children')
     if ($process.ExitCode -ne 0 -or $errors.Count) {
-        $errors | Select-Object -First 15 | Write-Host
+        $lines | Select-String -Pattern 'SCRIPT ERROR|Steam failed to initialize|\[SELFTEST] FAIL|\[BENCHMARK] FAIL|COMPAT_FAIL|Parent node is busy setting up children' -Context 0,10 | Select-Object -First 15 | ForEach-Object { $_.Line; $_.Context.PostContext } | Write-Host
         $lines | Select-Object -Last 12 | Write-Host
         throw "$Name failed (exit $($process.ExitCode))."
     }
@@ -76,6 +76,19 @@ if (!$count -or !($lines -match '^\[SELFTEST] RESULT: ALL PASS$')) {
     throw "Gameplay tests failed ($count checks passed)."
 }
 Write-Output "PASS gameplay ($count checks)"
+
+# Exercise the actual autoload bootstrap with persisted choices across launches.
+$compatProfile = New-Item -ItemType Directory -Path (Join-Path $Profile 'compat-startup')
+foreach ($phase in 'prepare', 'safe', 'skipped', 'blocked', 'start', 'stop') {
+    $phaseArgs = "--mod-compat-$phase"
+    if ($phase -eq 'safe') { $phaseArgs += ' --mod-safe-mode' }
+    $lines = Invoke-GameplayTest 'compat_startup' $compatProfile.FullName $phaseArgs "compat-$phase"
+    if (@($lines -match "^COMPAT_PASS $phase`$").Count -ne 1) {
+        $lines | Select-Object -Last 15 | Write-Host
+        throw "Compatibility startup phase $phase did not complete."
+    }
+    Write-Output "PASS compatibility startup ($phase)"
+}
 
 if ($Benchmark) {
     $sizes = 0, 10, 50, 100
