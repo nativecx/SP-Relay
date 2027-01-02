@@ -12,7 +12,7 @@ extends Node
 ##  - strict `mid` (positive int) + O(1) FIFO dedupe with namespaced keys, after auth/validation
 ##  - cooldown on sync transitions/bye abuse, snap_request + relay + command rate limits
 ##  - fail-closed owner checks, ownership locks and unregister_owner() cleanup
-##  - no remote code or remote resources: only local res:// files / pre-registered Callables
+##  - gameplay resources remain local, explicitly consented ZIP bytes stay quarantined
 ##  - every refusal / warning is mirrored to the ModLoader debug console (NET / NET-WARN)
 
 signal peer_synced(peer_id: int, info: Dictionary)
@@ -79,6 +79,8 @@ var _last_host_id: int = 0
 var _rejected_commands: int = 0
 var _compatibility_requirements: Dictionary = {}
 var _network_usage: Dictionary = {}
+var _mod_file_handler: Callable = Callable()
+const MOD_FILES_CAP := "core.modfiles.v1"
 
 var _commands: Dictionary = {}          # cmd -> {"handler": Callable, "owner": String}
 var _channels: Dictionary = {}          # custom pkt chan -> {"handler": Callable(args payload, origin), "owner": String}
@@ -423,6 +425,7 @@ func _fit_agreement(cap: String, owner: String, roster: Array, verified: Array, 
 
 func _local_caps() -> Array:
 	var caps: Array = CORE_CAPS.duplicate()
+	if _mod_file_handler.is_valid(): caps.append(MOD_FILES_CAP)
 	caps.append_array(ModCharacters.fit_caps())
 	if ModLoader != null:
 		for mod in ModLoader.mods:
@@ -943,6 +946,27 @@ func _sync_sender_ok(identity: int, origin: int) -> bool:
 
 # ================================================================ generic packets
 
+func mod_file_context() -> Dictionary:
+	return {"active": _lobby_active(), "lobby": 1 if _test_mode else int(Network.lobby_id),
+		"host": _host_id(), "self": _self_id()}
+
+func bind_mod_file_handler(handler: Callable) -> bool:
+	# The built-in archive controller uses a reserved channel independent of mod owners.
+	if handler.is_valid() and _mod_file_handler.is_valid() and _mod_file_handler != handler:
+		return false
+	_mod_file_handler = handler
+	return true
+
+func send_mod_files(peer_id: int, payload: Dictionary) -> bool:
+	if !_mod_file_handler.is_valid() or !peer_supports_mod_files(peer_id) or !_is_safe_value(payload, 0):
+		return false
+	return _send_env(peer_id, {"t": "pkt", "mid": _next_mid(), "origin": _self_id(),
+		"chan": "relay_files", "payload": payload, "relay": false}, true)
+
+func peer_supports_mod_files(peer_id: int) -> bool:
+	return (_members().has(peer_id) and bool(_peers.get(peer_id, {}).get("synced", false))
+		and _peers.get(peer_id, {}).get("negotiated", []).has(MOD_FILES_CAP))
+
 func send_packet(chan: String, payload: Dictionary, via_host: bool = false, reliable: bool = true) -> int:
 	## Broadcasts a mod packet to every synced peer (or, with via_host=true, sends to
 	## the modded host which validates + relays it to the other synced peers).
@@ -1011,7 +1035,7 @@ func _handle_pkt(identity: int, msg: Dictionary) -> void:
 	_count_network(_packet_owner(msg), "received", encode_message(msg).size())
 	_log_throttled("rx_%d" % origin, "pkt rx [%s] from peer %d%s" % [chan, origin, " (relayed by host)" if identity != origin else ""])
 	# host relay: a client sent via_host=true, forward once to the other synced peers
-	if bool(msg.get("relay", false)) and _is_local_host() and origin != _self_id() and identity == origin:
+	if chan != "relay_files" and bool(msg.get("relay", false)) and _is_local_host() and origin != _self_id() and identity == origin:
 		if _allow_window(_relay_window, origin, float(encode_message(payload).size() + 64), MAX_RELAY_BYTES_PER_SEC):
 			var targets: Array = get_synced_peers()
 			targets.erase(origin)
@@ -1031,6 +1055,10 @@ func _handle_pkt(identity: int, msg: Dictionary) -> void:
 				_broadcast_env(targets, fwd, true, fwd_reliable)
 	# local dispatch
 	match chan:
+		"relay_files":
+			# Archive transfers are targeted and direct. Relayed identities cannot supply code.
+			if identity == origin and !bool(msg.get("relay", false)) and peer_supports_mod_files(origin) and _mod_file_handler.is_valid():
+				_mod_file_handler.call(payload.duplicate(true), origin)
 		"audio":
 			_handle_audio_payload(payload, origin)
 		"visual":
@@ -1666,7 +1694,7 @@ func unregister_command(cmd: String, owner: String = "__any__") -> void:
 func register_channel(chan: String, handler: Callable, owner: String = "") -> void:
 	## Registers a custom pkt channel handler(args: Dictionary, origin: int). Custom channels
 	## not claimed by a handler still arrive on the loader bus topic "modnet.packet".
-	if !(chan is String) or chan.is_empty() or chan.length() > 48 or !_is_safe_name(chan) or chan.contains(":"):
+	if !(chan is String) or chan.is_empty() or chan.length() > 48 or !_is_safe_name(chan) or chan.contains(":") or chan == "relay_files":
 		_warn("invalid custom channel name: %s" % str(chan))
 		return
 	if owner.is_empty() and !_test_mode:

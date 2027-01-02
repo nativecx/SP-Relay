@@ -153,6 +153,48 @@ static func _compat_checks(check: Callable, stem: String) -> void:
 		"mods/ExampleText/autoload.txt": text + 'Other="*res://mods/ExampleText/start.gd"\n', "mods/ExampleText/start.gd": script}))
 	DirAccess.remove_absolute(path)
 
+static func _expected_checks(check: Callable, stem: String) -> void:
+	var name := stem + "_expected"
+	var id := "user_" + name
+	var path := "user://" + name + ".zip"
+	var proof := "user://" + name + "_executed"
+	var source := SCRIPT + "func _init():\n\tmod_version = \"1.2.3\"\n\tFileAccess.open('" + proof + "', FileAccess.WRITE).store_string('executed')\n"
+	check.call("write expected-version fixture", _write_zip(path, {name + ".gd": source}))
+	var info := Installer.inspect(path)
+	var match_version := Installer.matches_expected(info, id, "1.2.3")
+	check.call("preview reads native declared version without executing code", info.ok and info.version == "1.2.3" and !FileAccess.file_exists(proof))
+	check.call("expected ID and version match", match_version.ok and match_version.version_verified)
+	check.call("wrong requested mod is refused", _refused(Installer.matches_expected(info, "user_other", "1.2.3")))
+	check.call("wrong requested version is refused", _refused(Installer.matches_expected(info, id, "1.2.4")))
+	check.call("install rechecks expected ID before publishing", _refused(Installer.install(path, info.digest, "user_other", "1.2.3")) and !FileAccess.file_exists(MODS + name + ".gd"))
+	check.call("install rechecks expected version before publishing", _refused(Installer.install(path, info.digest, id, "1.2.4")) and !FileAccess.file_exists(MODS + name + ".gd"))
+	var unknown := Installer.matches_expected({"ok": true, "id": id, "version": ""}, id, "1.2.3")
+	var placeholder := Installer.matches_expected({"ok": true, "id": id, "version": "0.0.0"}, id, "1.2.3")
+	check.call("unknown versions require an unverified review", unknown.ok and !unknown.version_verified and placeholder.ok and !placeholder.version_verified)
+	check.call("unknown peer version cannot be verified", !Installer.matches_expected(info, id, "0.0.0").version_verified)
+	var native_cases := {
+		"single quoted declaration": ["func _init():\n\tmod_version = '1.2.3' # declared\n", "1.2.3"],
+		"dynamic version": ["func _init():\n\tmod_version = compute_version()\n", ""],
+		"multiple assignments": ["func _init():\n\tmod_version = '1.2.3'\n\tmod_version = compute_version()\n", ""],
+		"expression after literal": ["func _init():\n\tmod_version = '1.2.3' + '-custom'\n", ""],
+		"commented version": ["# mod_version = '1.2.3'\n", ""],
+		"invalid version": ["func _init():\n\tmod_version = 'example'\n", ""],
+		"multiline example assignment": ["const EXAMPLE = \"\"\"\nmod_version = '1.2.3'\n\"\"\"\n", ""],
+		"single-quoted multiline example": ["const EXAMPLE = '''\nmod_version = \"1.2.3\"\n'''\n", ""],
+		"mismatched assignment quotes": ["func _init():\n\tmod_version = '1.2.3\"\n", ""],
+	}
+	for label in native_cases:
+		var fixture: Array = native_cases[label]
+		check.call("expected metadata handles " + label, _write_zip(path, {name + ".gd": SCRIPT + fixture[0]}) and Installer.inspect(path).get("version") == fixture[1])
+	var manifest := {"id": "Expected", "version": "1.2.3", "entry": "main.gd"}
+	check.call("write compatibility version fixture", _write_zip(path, {"mods/" + name + "/mod.json": JSON.stringify(manifest), "mods/" + name + "/main.gd": "extends Node\n"}))
+	info = Installer.inspect(path)
+	check.call("compatibility archive exposes declared manifest version", info.ok and info.version == "1.2.3" and Installer.matches_expected(info, id, "1.2.3").version_verified)
+	var result := Installer.install(path, info.digest, id, "1.2.3")
+	check.call("matching archive installs through checked path", result.ok and result.id == id and !FileAccess.file_exists(proof))
+	Installer._cleanup(MODS + name)
+	DirAccess.remove_absolute(path)
+
 static func run() -> Array:
 	# scripts/test.ps1 uses a disposable user profile. Never load the fixture scripts.
 	var checks := []
@@ -196,6 +238,7 @@ static func run() -> Array:
 	check.call("wrapper name is preserved exactly once", preview.ok and preview.id == "user_" + wrapper and result.ok and result.id == preview.id and _contains(wrapped + "/mod.gd", SCRIPT) and _contains(wrapped + "/" + asset, "wrapped"))
 	check.call("native packs retain native discovery", !preview.has("compat"))
 	_compat_checks(check, stem)
+	_expected_checks(check, stem)
 	_startup_count_checks(check, stem)
 
 	var bad := "user://" + stem + "_bad.zip"

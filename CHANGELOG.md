@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.4 — 2027-01-02
+
+- Added **F9 → Network** with host-default compatibility status, peer selection and a Missing Mods list. It distinguishes absent, disabled and restart-pending mods, declared version differences, registered-content differences and unknown metadata. Explicit requirements appear separately from advisory inventory differences.
+- Added a dismissible Missing Mods notice after a complete Relay handshake. Repeated inventories stay quiet, and lobby departure or host migration resets notification state. Vanilla and older Relay peers remain usable.
+- Added **Install All**, individual **Download** actions, a byte-and-mod progress bar and cancellation to Missing Mods. Hosts explicitly choose original ZIPs for active user mods and confirm permission to share them with verified Relay players in the current lobby. Sharing can be stopped and ends on departure or host changes.
+- Downloads use bounded transfers into temporary quarantine with size, identity and SHA-256 checks. Clients review downloaded archives and explicitly confirm installation for the next launch. Local **Install ZIP** remains available. Existing copies are preserved, known mismatched versions are refused, and unverifiable versions show a warning. No downloaded scripts execute during review or installation, and the running session is left unchanged.
+- Sharing uses temporary copies of explicitly selected original ZIPs. Installed mod folders and settings are never automatically exported. Transfers allow up to 64 archives, 128 MiB per ZIP and 256 MiB per batch, with a separate 256 MiB unpacked batch limit. Cancellation, invalid data, timeouts, disconnects and host changes stop remaining downloads. Checksums do not establish trust, and script source and runtime settings remain unverified.
+
 ## 1.0.3 — 2027-01-01
 
 - Added local ZIP import for standalone script mods using `mods/<folder>/mod.json` with one entry or autoload, or `autoload.txt`. Import skips bundled loaders and `override.cfg`, preserves the user mod folder and relocates the mod's own resource path literals.

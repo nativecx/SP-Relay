@@ -12,7 +12,7 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("SP Relay Setup")]
 [assembly: AssemblyProduct("SP Relay")]
-[assembly: AssemblyVersion("1.0.3.0")]
+[assembly: AssemblyVersion("1.0.4.0")]
 [assembly: AssemblyDescription("Unofficial installer for Standard Procedures 1.0.10")]
 
 namespace SPSetup
@@ -115,7 +115,7 @@ namespace SPSetup
             DescribeButton("Lang", T("Switch to Russian", "Переключить на английский"));
             DescribeButton("GameBrowse", T("Browse for the game executable", "Выбрать файл игры"));
             DescribeButton("ToolBrowse", T("Browse for GDRE Tools", "Выбрать GDRE Tools"));
-            Text("Caption", T("SP Relay 1.0.3 Setup", "Установка SP Relay 1.0.3"));
+            Text("Caption", T("SP Relay 1.0.4 Setup", "Установка SP Relay 1.0.4"));
             Text("Subtitle", T("For Standard Procedures 1.0.10", "Для Standard Procedures 1.0.10"));
             Show("Choices", choose);
             Show("Review", !choose);

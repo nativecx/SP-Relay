@@ -7,6 +7,7 @@ const ROOT := "user://mods"
 const MAX_BYTES := 128 * 1024 * 1024
 const MAX_ENTRY := 64 * 1024 * 1024
 const MAX_FILES := 4096
+const MAX_VERSION_SOURCE := 1048576
 
 static func _fail(message: String) -> Dictionary:
 	return {"ok": false, "error": message}
@@ -76,7 +77,48 @@ static func _available(stem: String) -> bool:
 			return false
 	return true
 
-static func inspect(path: String) -> Dictionary:
+# A preview reads a declared literal as text. It never loads a mod script for metadata.
+static func _script_version(path: String, entry: String, sizes: Dictionary) -> String:
+	if int(sizes.get(entry, 0)) > MAX_VERSION_SOURCE:
+		return ""
+	var zip := ZIPReader.new()
+	if zip.open(path) != OK:
+		return ""
+	var bytes := zip.read_file(entry)
+	zip.close()
+	if bytes.size() != int(sizes.get(entry, 0)) or bytes.has(0):
+		return ""
+	var source := bytes.get_string_from_utf8()
+	# Triple-quoted strings may contain assignment examples. Leave their version unknown.
+	if source.contains('"""') or source.contains("'''"):
+		return ""
+	# Multiple assignments and expressions cannot supply a reliable declared version.
+	var assignments := RegEx.new()
+	assignments.compile(r'(?m)^[ \t]*(?:self\.)?mod_version[ \t]*=')
+	if assignments.search_all(source).size() != 1:
+		return ""
+	var literal := RegEx.new()
+	literal.compile("(?m)^[ \\t]*(?:self\\.)?mod_version[ \\t]*=[ \\t]*([\"'])([^\"'\\r\\n]{1,96})\\1[ \\t]*(?:#[^\\r\\n]*)?\\r?$")
+	var found := literal.search(source)
+	if found == null or IDs.parse_version(found.get_string(2)).is_empty():
+		return ""
+	return found.get_string(2)
+
+static func matches_expected(info: Dictionary, expected_id: String, expected_version: String = "") -> Dictionary:
+	if !info.get("ok", false):
+		return info
+	if !expected_id.is_empty() and str(info.get("id", "")) != expected_id:
+		return _fail("Choose a ZIP for %s. This archive contains %s." % [expected_id, info.get("id", "an unknown mod")])
+	var actual := str(info.get("version", ""))
+	var known := !actual.is_empty() and actual != "0.0.0"
+	var expected_known := !expected_version.is_empty() and expected_version != "0.0.0"
+	if expected_known and known and actual != expected_version:
+		return _fail("Choose %s version %s. This archive declares %s." % [expected_id, expected_version, actual])
+	return {"ok": true, "error": "", "version": actual, "version_verified": expected_known and known}
+
+# Sharing validates an original archive whose mod may already be installed.
+# Installation always uses the default and retains existing-copy refusal.
+static func inspect(path: String, allow_existing: bool = false) -> Dictionary:
 	if path.get_extension().to_lower() != "zip":
 		return _fail("Select a ZIP file.")
 	var file := FileAccess.open(path, FileAccess.READ)
@@ -86,6 +128,9 @@ static func inspect(path: String) -> Dictionary:
 	file.close()
 	if !index.ok:
 		return index
+	var digest := FileAccess.get_sha256(path)
+	if digest.is_empty():
+		return _fail("Could not verify the ZIP file.")
 	var files := {}
 	var folders := {}
 	var descriptor := ""
@@ -125,7 +170,7 @@ static func inspect(path: String) -> Dictionary:
 			return _fail("Expected a Relay mod or mods/<name>/mod.json or autoload.txt.")
 	if !Packages.safe(stem) or !IDs.valid_id("user_" + stem):
 		return _fail("Use a short mod name with letters, numbers, dots, dashes or underscores.")
-	if !_available(stem):
+	if !allow_existing and !_available(stem):
 		return _fail("Cannot install %s. Check the mods folder for an existing copy." % stem)
 	var entries := {}
 	var total := 0
@@ -143,21 +188,24 @@ static func inspect(path: String) -> Dictionary:
 		total += files[name]
 	if compat.is_empty() and files[first if single else prefix + "mod.gd"] == 0:
 		return _fail("The mod script is empty.")
-	var digest := FileAccess.get_sha256(path)
-	if digest.is_empty():
-		return _fail("Could not verify the ZIP file.")
+	var version := str(compat.get("manifest", {}).get("version", "")) if !compat.is_empty() else _script_version(path, first if single else prefix + "mod.gd", index.sizes)
+	if FileAccess.get_sha256(path) != digest:
+		return _fail("The archive changed. Select it again.")
 	var result := {"ok": true, "error": "", "id": "user_" + stem, "count": entries.size(), "digest": digest,
-		"stem": stem, "single": single, "entries": entries, "total": total, "sizes": index.sizes}
+		"stem": stem, "single": single, "entries": entries, "total": total, "sizes": index.sizes, "version": version}
 	if !compat.is_empty():
 		result.compat = compat
 	return result
 
-static func install(path: String, digest: String) -> Dictionary:
+static func install(path: String, digest: String, expected_id: String = "", expected_version: String = "") -> Dictionary:
 	var info := inspect(path)
 	if !info.ok:
 		return info
 	if digest != info.digest:
 		return _fail("The archive changed. Select it again.")
+	var expected := matches_expected(info, expected_id, expected_version)
+	if !expected.ok:
+		return expected
 	var stage := "user://relay_install_" + Crypto.new().generate_random_bytes(12).hex_encode()
 	if DirAccess.make_dir_absolute(stage) != OK:
 		return _fail("Cannot create a temporary folder.")

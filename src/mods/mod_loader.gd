@@ -37,6 +37,8 @@ var _peer_diagnostics := preload("res://mods/core/peer_diagnostics.gd").new()
 var _user_order := {}
 var _compat_roots := {}
 var _compat_errors := {}
+# Session-only exclusions keep newly installed Missing Mods inert through hot reloads.
+var _next_launch_installs := {}
 const BUILTIN_DIR: String = "res://mods"
 const USER_DIR: String = "user://mods"
 const CONFIG_PATH: String = "user://modloader.cfg"
@@ -484,10 +486,17 @@ func _script_from_source(source: String) -> GDScript:
 		return null
 	return gs
 
+func _defer_mod_until_restart(mod_id: String) -> bool:
+	if !mod_id.begins_with("user_") or mod_id.length() <= 5 or !Dependencies.valid_id(mod_id) or get_mod(mod_id) != null:
+		return false
+	_next_launch_installs[mod_id] = true
+	return true
+
 func _load_mod(path: String, base_id: String, is_user: bool, mod_dir: String, script_override: GDScript = null):
 	## script_override instantiates a known-good script (hot-reload fallback) instead of
 	## reading `path` again.
 	var owner_id := ("user_" if is_user else "") + base_id
+	if is_user and _next_launch_installs.has(owner_id): return null
 	if _rejected.has(owner_id) or (is_user and _recovery.should_skip(owner_id)): return null
 	if !Dependencies.valid_id(owner_id):
 		_reject_mod(owner_id, "Invalid mod ID. Shorten the name and use letters, digits, dots, hyphens or underscores.")

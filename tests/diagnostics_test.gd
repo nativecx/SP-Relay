@@ -145,7 +145,7 @@ static func run() -> Array:
 		var text := FileAccess.get_file_as_string(first.path)
 		check.call("diagnostics report reload fallback without raw errors", text.contains("kept previous - script load failed"))
 		check.call("diagnostics include versions and safe mode",
-			text.contains("SP Relay 1.0.3 | API 8") and text.contains("Standard Procedures target: 1.0.10")
+			text.contains("SP Relay 1.0.4 | API 8") and text.contains("Standard Procedures target: 1.0.10")
 			and text.contains("Godot ") and text.contains("Safe mode: yes"))
 		check.call("diagnostics count recent errors and package rejections",
 			text.contains("2 errors, 4 warnings") and text.contains("Dependency plan errors: 1") and text.contains("3 discovered, 5 rejected"))

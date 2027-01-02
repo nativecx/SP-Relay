@@ -4,7 +4,7 @@
 
 [Download SP Relay](https://github.com/nativecx/SP-Relay/releases/latest) · [Русский](README.ru.md) · [Changes](CHANGELOG.md) · [Contributing](CONTRIBUTING.md)
 
-SP Relay **1.0.3** is an unofficial Windows mod loader for **Standard Procedures 1.0.10** only. It supports user mods and character, item and emote packs.
+SP Relay **1.0.4** is an unofficial Windows mod loader for **Standard Procedures 1.0.10** only. It supports user mods and character, item and emote packs.
 
 > **AI-assisted project:** all code and most of the documentation in this repository were written by AI under human direction, review and testing.
 
@@ -23,7 +23,7 @@ The setup executable is unsigned, so Windows may display a SmartScreen warning. 
 
 ## Upgrade from Standard Procedures 1.0.9
 
-Let Steam finish updating the game to **1.0.10**. Leave the old backup and install record beside the PCK. Close the game, open SP Relay **1.0.3** Setup and select **Install**. If you prefer PowerShell, run the install command below without `-Restore` instead.
+Let Steam finish updating the game to **1.0.10**. Leave the old backup and install record beside the PCK. Close the game, open SP Relay **1.0.4** Setup and select **Install**. If you prefer PowerShell, run the install command below without `-Restore` instead.
 
 Once Setup verifies the 1.0.9 backup against its record and recognizes a clean 1.0.10 game, it keeps the old pair in a new `SP-Relay-backup-1.0.9-<id>` folder beside the PCK. It creates a fresh backup and record for 1.0.10. Future restores use this new backup.
 
@@ -58,13 +58,31 @@ Third-party mods are separate downloads and are excluded from Relay release asse
 
 Relay stores imported files in the user mods folder above. It adjusts script literals beginning with the mod's own `res://mods/<folder>/` prefix to that user folder. It skips bundled loaders and leaves `override.cfg` untouched. Review third-party scripts before installation. They run with your Windows account's permissions and can affect multiplayer. Multiplayer stability of these imported mods still needs testing.
 
-Imported scripts stay loaded for the current session. Restart to apply enable, disable or reload changes. **F12** queues their shutdown for the next launch, so restart to stop them. Native Relay mods keep their immediate toggles and reloads. Imported autoloads start before native mods are enabled and take precedence if a native mod declares a conflict. Relay leaves that native mod inactive and reports the reason in Diagnostics. This feature imports local downloads and does not synchronize mod files between lobby players. Generic Network extensions containing relative script imports are unsupported.
+Imported scripts stay loaded for the current session. Restart to apply enable, disable or reload changes. **F12** queues their shutdown for the next launch, so restart to stop them. Native Relay mods keep their immediate toggles and reloads. Imported autoloads start before native mods are enabled and take precedence if a native mod declares a conflict. Relay leaves that native mod inactive and reports the reason in Diagnostics. Local ZIP import remains available independently of the consent-based host downloads described below. Generic Network extensions containing relative script imports are unsupported.
 
 ## Quick panel
 
 **F9** uses the game's own theme. Choose **Mods** to change settings, reload a mod or review a ZIP before installation. Your selected mod stays open when you switch tabs.
 
 **Performance** shows recent callback time per frame for each active mod. Relay samples ticks, events, hooks and timers only while this tab is visible. The peak is the busiest frame in the sample. A slow call spent at least 2 ms in one callback, excluding nested callbacks. Rendering and direct Godot callbacks such as `_process` are outside this measurement.
+
+### Compatibility status and Missing Mods
+
+Open **F9 → Network** to view compatibility status and Missing Mods. It compares your active mods with the lobby host by default. Choose another player to inspect their Relay inventory. Missing, disabled and restart-pending mods appear separately from version and registered-content differences. Locally declared requirements appear in their own section. Client-only mod differences can be optional and do not cause a kick.
+
+A dismissible **Missing Mods** notice appears after a complete handshake when there are actionable differences. It leaves your cursor and gameplay controls unchanged. Press **F9**, then choose **Network**, or click **Review** while your cursor is available. Repeated inventories do not repeat the notice. Leaving the lobby or changing hosts resets notice history. Older Relay versions and vanilla players can have no comparable metadata. Inventories at the 64-mod limit are shown as incomplete.
+
+For an absent user mod, choose **Install ZIP** and select its original archive obtained from the author or your friend. Relay checks the mod ID and rejects a different known declared version. Unknown versions show a warning before confirmation. Installation preserves existing copies and queues the new mod for the next launch. Leave the lobby and restart when ready. This path leaves currently running mods untouched.
+
+The lobby host can choose **Share ZIPs**, select original archives for their active user mods and review the list before choosing **Allow sharing**. Share only files you have permission to redistribute. The original ZIP contents are shared, including any bundled documentation or other files. Relay creates temporary verified copies for this lobby. It never automatically exports installed mod folders or settings. Choose **Stop sharing** at any time. Leaving the lobby or changing hosts ends sharing.
+
+On the host's inventory, choose **Install All** to download every absent user mod, or **Download** for one. Both players need a Relay build supporting host downloads, and the host must have shared each requested archive. The progress bar shows received bytes and completed mods. **Cancel** stops the remaining work and removes temporary downloads. Disabled mods, pending restarts and version differences still need individual review.
+
+Downloaded ZIPs stay in a temporary quarantine folder until you review their IDs, declared versions and SHA-256 checksums and confirm **Install All**. Relay checks the archives without executing their scripts. Installation preserves existing copies and queues new mods for the next launch. It leaves the current session running without reloading mods. Cancelling after some mods have installed keeps those mods queued for the next launch. A failed batch reports any completed installations.
+
+Transfers accept up to 64 archives, 128 MiB per archive and 256 MiB of ZIP data per batch. The unpacked installation batch is also limited to 256 MiB. Invalid data, disconnects, host changes and timeouts stop downloads. **Install ZIP** remains available for an original archive obtained separately from the author or your friend.
+
+Only install scripts you trust. Downloaded scripts run with your Windows account's permissions after restart. Checksums verify received bytes and do not establish safety or identical source on the host. Matching compatibility status covers declared versions and registered items, characters and emotes. Script source and runtime settings remain unverified.
 
 ## Diagnostics and updates
 

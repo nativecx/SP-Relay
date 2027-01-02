@@ -120,6 +120,8 @@ try {
     }
     foreach ($required in 'mod_loader.gd','mod_net.gd','mod_base.gd','core/peer_diagnostics.gd','core/relay_theme.gd','core/zip_install.gd',
         'core/compat_manifest.gd','core/compat_mod.gd','core/compat_bridge.gd',
+        'core/compatibility_status.gd','core/compatibility_page.gd',
+        'core/mod_downloads.gd','core/mod_transfer.gd','core/shared_archives.gd',
         'core/debug_status.gd','core/loader_config.gd','core/hooks.gd','core/timers.gd','core/recovery.gd',
         'core/build_info.gd','core/console_commands.gd','core/diagnostics.gd','core/diagnostics_page.gd',
         'core/performance.gd','core/performance_page.gd','core/release_checker.gd','local_freedom.gd') {

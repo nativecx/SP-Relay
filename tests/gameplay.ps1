@@ -52,6 +52,9 @@ function Invoke-GameplayTest([string]$Name, [string]$RunProfile, [string]$UserAr
         if (!$process.WaitForExit(180000)) {
             $process.Kill()
             $process.WaitForExit()
+            if (Test-Path -LiteralPath $log) {
+                Get-Content -LiteralPath $log -Tail 60 | Write-Host
+            }
             throw "$Name timed out."
         }
     } finally {

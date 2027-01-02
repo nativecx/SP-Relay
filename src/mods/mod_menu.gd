@@ -19,6 +19,20 @@ var _notice: Label
 var _status: Label
 var _diagnostics := preload("res://mods/core/diagnostics_page.gd").new()
 var _performance := preload("res://mods/core/performance_page.gd").new()
+var _network := preload("res://mods/core/compatibility_page.gd").new()
+var _network_notice := CanvasLayer.new()
+var _network_banner: PanelContainer
+var _network_text: Label
+var _network_elapsed := 0.0
+var _network_context := ""
+var _network_seen := {}
+var _network_peer := 0
+var _expected_id := ""
+var _expected_version := ""
+var _downloads := preload("res://mods/core/mod_downloads.gd").new()
+var _operation_confirm := Callable()
+var _operation_cancel := Callable()
+var _review_heading: Label
 var _pages := TabContainer.new()
 var _picker: FileDialog
 var _review: VBoxContainer
@@ -292,6 +306,12 @@ func initialize(loader_node: Node) -> void:
 		_status.visible = !value.is_empty())
 	_diagnostics.initialize(loader)
 	_performance.initialize(loader)
+	_network.install_requested.connect(_choose_missing_zip)
+	_network.mod_requested.connect(_show_mod)
+	_network.initialize(loader)
+	_build_network_notice()
+	add_child(_downloads)
+	_downloads.initialize(self)
 
 func _ready() -> void:
 	layer = 128
@@ -323,7 +343,7 @@ func toggle() -> void:
 		open()
 
 func open() -> void:
-	if loader == null: return
+	if loader == null or is_open: return
 	is_open = true
 	visible = true
 	_message("")
@@ -448,6 +468,10 @@ func _patch_human_mouse_override(value: bool) -> void:
 		loader.pop_mouse_override("mod_menu")
 
 func _process(_delta: float) -> void:
+	_network_elapsed += _delta
+	if _network_elapsed >= 1.0 and loader != null:
+		_network_elapsed = 0.0
+		_poll_missing_mods()
 	if !is_open: return
 	# keep the cursor free even if the local Human respawned while the panel is open
 	if Globals.get_level() != null:
@@ -590,6 +614,8 @@ func _build_shell() -> void:
 	footer.add_child(Relay.button("Mods folder", _show_folder))
 	footer.add_child(Relay.button("Reload all", _reload_all))
 	_build_review(outer)
+	_network.name = "NETWORK"
+	_pages.add_child(_network)
 	_performance.name = "PERFORMANCE"
 	_pages.add_child(_performance)
 	_diagnostics.name = "DIAGNOSTICS"
@@ -606,14 +632,22 @@ func _build_review(outer: VBoxContainer) -> void:
 	_review.add_theme_constant_override("separation", 16)
 	_review.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	outer.add_child(_review)
-	_review.add_child(Relay.heading("Install this mod?"))
+	_review_heading = Relay.heading("Install this mod?")
+	_review.add_child(_review_heading)
+	var review_scroll := ScrollContainer.new()
+	review_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	review_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_review.add_child(review_scroll)
+	var review_body := VBoxContainer.new()
+	review_body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	review_body.add_theme_constant_override("separation", 16)
+	review_scroll.add_child(review_body)
 	_summary = Relay.label("", 15)
 	_summary.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_summary.max_lines_visible = 6
-	_review.add_child(_summary)
+	review_body.add_child(_summary)
 	_install_warning = Relay.label("", 15, Relay.DIM)
 	_install_warning.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_review.add_child(_install_warning)
+	review_body.add_child(_install_warning)
 	var buttons := HBoxContainer.new()
 	buttons.alignment = BoxContainer.ALIGNMENT_END
 	buttons.add_theme_constant_override("separation", 10)
@@ -630,8 +664,13 @@ func _message(value: String, failed := false) -> void:
 	_notice.text = value
 	_notice.add_theme_color_override("font_color", Relay.ERROR if failed else Relay.GREEN)
 	_notice.visible = !value.is_empty()
+	if !_expected_id.is_empty() or _pages.current_tab == _network.get_index():
+		_network.show_message(value, failed)
 
 func _reload_all() -> void:
+	if _downloads.is_busy():
+		_message("Finish or cancel the mod download before reloading mods.", true)
+		return
 	_cancel_key_capture()
 	loader.reload_mods()
 	var issues := _diagnostics.refresh_mods()
@@ -640,7 +679,15 @@ func _reload_all() -> void:
 		message = "Reloaded native mods. Restart to reload imported mods."
 	_message(message if issues == 0 else "")
 
-func _choose_zip() -> void:
+func _choose_missing_zip(id: String, version: String) -> void:
+	_choose_zip(id, version)
+
+func _choose_zip(expected_id: String = "", expected_version: String = "") -> void:
+	if _downloads.is_busy():
+		_message("Finish or cancel the mod download before installing another ZIP.", true)
+		return
+	_expected_id = expected_id
+	_expected_version = expected_version
 	_cancel_key_capture()
 	if loader.get_recovery_status().safe_mode:
 		_message("Safe mode is active. Restart normally to install user mods.", true)
@@ -653,17 +700,23 @@ func _choose_zip() -> void:
 		_picker.use_native_dialog = true
 		_picker.add_filter("*.zip", "ZIP archives")
 		_picker.file_selected.connect(_preview_zip)
+		_picker.canceled.connect(_cancel_install)
 		add_child(_picker)
 	_picker.popup_centered_clamped(Vector2i(720, 480))
 
 func _preview_zip(path: String) -> void:
-	if !is_open:
+	if !is_open or _downloads.is_busy():
 		return
 	var info := Installer.inspect(path)
 	if !info.ok:
 		_message(info.error, true)
 		return
+	var expected := Installer.matches_expected(info, _expected_id, _expected_version)
+	if !expected.ok:
+		_message(expected.error, true)
+		return
 	_pending_path = path
+	_review_heading.text = "INSTALL THIS MOD?"
 	_pending_digest = info.digest
 	_summary.text = "%s\n%s\n%d file(s)   ·   %s unpacked" % [info.id, path.get_file(), info.count, String.humanize_size(info.total)]
 	_install_warning.text = "Only install mods you trust. Scripts run with your Windows account’s permissions and can affect multiplayer.\n\n"
@@ -675,26 +728,51 @@ func _preview_zip(path: String) -> void:
 	else:
 		_install_warning.text += "Installing reloads native mods and may enable this one immediately."
 		_install_button.text = "INSTALL AND RELOAD"
+	if !_expected_id.is_empty():
+		_install_warning.text = "Only install mods you trust. Scripts run with your Windows account's permissions.\n\nThis ZIP will be installed for the next launch. Restart after leaving the lobby to load it."
+		if !expected.version_verified:
+			_install_warning.text += "\n\nThe archive version could not be verified. Confirm the version with its author or the other player."
+		_install_button.text = "INSTALL FOR NEXT LAUNCH"
 	_pages.hide()
 	_review.show()
 
 func _cancel_install() -> void:
+	var cancelled := _operation_cancel
+	_operation_confirm = Callable()
+	_operation_cancel = Callable()
+	_expected_id = ""
+	_expected_version = ""
 	_pending_path = ""
 	_pending_digest = ""
 	_review.hide()
 	_pages.show()
+	if cancelled.is_valid(): cancelled.call()
 
 func _confirm_install() -> void:
+	if is_open and _operation_confirm.is_valid():
+		var confirmed := _operation_confirm
+		_operation_cancel = Callable()
+		_cancel_install()
+		confirmed.call()
+		return
 	if !is_open or _pending_path.is_empty():
 		return
 	var path := _pending_path
 	var digest := _pending_digest
+	var expected_id := _expected_id
+	var expected_version := _expected_version
 	_cancel_install()
-	var result := Installer.install(path, digest)
+	var result := Installer.install(path, digest, expected_id, expected_version)
 	if !result.ok:
 		_message(result.error, true)
 		return
 	var id: String = result.id
+	if !expected_id.is_empty():
+		loader.mod_enabled[id] = true
+		loader._save_config()
+		_network.mark_pending_install(id, expected_version)
+		_message("Installed %s for the next launch. Leave the lobby and restart the game." % id)
+		return
 	loader.reload_mods()
 	var mod = loader.get_mod(id)
 	if mod == null:
@@ -863,3 +941,99 @@ func sync_choice(mod_id: String, key: String, options: Array, selected_index: in
 func set_control_disabled(mod_id: String, key: String, disabled: bool) -> void:
 	if _widgets.has(mod_id) and _widgets[mod_id].has(key):
 		apply_widget_disabled(_widgets[mod_id][key].get("node"), disabled)
+
+func show_missing_mods(peer_id: int = 0) -> void:
+	if !is_open: open()
+	_network.select_peer(peer_id)
+	_pages.current_tab = _network.get_index()
+	_network_banner.hide()
+
+func _show_mod(id: String) -> void:
+	if !is_open: open()
+	if loader.get_mod(id) == null:
+		_pages.current_tab = _network.get_index()
+		_network.show_message("This mod is installed for the next launch. Leave the lobby and restart the game.")
+		return
+	_select_after_reload = id
+	rebuild()
+	_pages.current_tab = 0
+
+func _build_network_notice() -> void:
+	_network_notice.name = "RelayCompatibilityNotice"
+	_network_notice.layer = 127
+	loader.add_child(_network_notice)
+	_network_banner = PanelContainer.new()
+	_network_banner.theme = THEME
+	_network_banner.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	_network_banner.offset_left = -230
+	_network_banner.offset_right = 230
+	_network_banner.offset_top = 20
+	var background := make_panel_style()
+	background.set_content_margin_all(12)
+	_network_banner.add_theme_stylebox_override("panel", background)
+	_network_notice.add_child(_network_banner)
+	var body := VBoxContainer.new()
+	body.add_theme_constant_override("separation", 8)
+	_network_banner.add_child(body)
+	body.add_child(Relay.heading("Missing Mods"))
+	_network_text = Relay.label("", 16)
+	_network_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	body.add_child(_network_text)
+	var buttons := HBoxContainer.new()
+	buttons.alignment = BoxContainer.ALIGNMENT_END
+	buttons.add_theme_constant_override("separation", 8)
+	body.add_child(buttons)
+	buttons.add_child(Relay.button("Review", func(): show_missing_mods(_network_peer)))
+	buttons.add_child(Relay.button("Dismiss", _network_banner.hide))
+	_network_banner.hide()
+
+func _poll_missing_mods() -> void:
+	var net: Node = _network.net()
+	if net == null: return
+	var lobby_id: int = int(Network.lobby_id)
+	if net._test_mode: lobby_id = 1 if net._lobby_active() else 0
+	var host_id: int = net._host_id()
+	var context := "%d/%d" % [lobby_id, host_id]
+	if context != _network_context:
+		_network_context = context
+		_network_seen.clear()
+		_network_banner.hide()
+	if lobby_id == 0 or !net._lobby_active():
+		_network_banner.hide()
+		return
+	var candidates: Array = net.get_peer_list()
+	var valid_peers := []
+	for peer in candidates:
+		var peer_id := int(peer.get("id", 0))
+		if !peer.get("synced", false): continue
+		valid_peers.append(peer_id)
+		if host_id != net._self_id() and peer_id != host_id: continue
+		var report: Dictionary = _network.report_for_peer(peer)
+		var key: String = preload("res://mods/core/compatibility_status.gd").prompt_key(lobby_id, peer_id, report)
+		if key.is_empty() or _network_seen.has(key): continue
+		if _network_banner.visible or _network_seen.size() >= 256: continue
+		_network_seen[key] = true
+		_network_peer = peer_id
+		_network_text.text = "Your mods differ from %s. Press %s to review Compatibility and Missing Mods. Client-only differences may be optional." % [_network.peer_name(peer_id), loader.get_panel_key_name()]
+		_network_banner.show()
+	if _network_banner.visible:
+		var current: Dictionary = net.get_peer_info(_network_peer)
+		current["id"] = _network_peer
+		var report: Dictionary = _network.report_for_peer(current)
+		if !valid_peers.has(_network_peer) or !report.get("actionable", false):
+			_network_banner.hide()
+
+func _exit_tree() -> void:
+	if is_instance_valid(_network_notice): _network_notice.queue_free()
+
+func review_operation(title: String, summary: String, warning: String, action: String, confirm: Callable, cancel_action: Callable) -> void:
+	if !is_open: open()
+	_cancel_install()
+	_review_heading.text = title.to_upper()
+	_summary.text = summary
+	_install_warning.text = warning
+	_install_button.text = action.to_upper()
+	_operation_confirm = confirm
+	_operation_cancel = cancel_action
+	_pages.hide()
+	_review.show()

@@ -151,6 +151,10 @@ func _run_selftest() -> void:
 	var tab_count: int = menu.tabs.get_tab_count()
 	report.append(["F9 overlay shows a tab per mod", tab_count == mods.size(), "tabs=%d" % tab_count])
 	await preload("res://tests/diagnostics_gameplay.gd").run(self, report)
+	await preload("res://tests/compatibility_ui_gameplay.gd").run(self, report)
+	await preload("res://tests/missing_mods_gameplay.gd").run(self, report)
+	await preload("res://tests/mod_downloads_gameplay.gd").run(self, report)
+	await preload("res://tests/mod_transfer_gameplay.gd").run(self, report)
 	await preload("res://tests/performance_gameplay.gd").panel(self, peer_mod_id, report)
 
 	# runtime Network patch: script swapped on the live autoload, state preserved, game source untouched
@@ -1329,6 +1333,34 @@ func _run_selftest() -> void:
 		net_wait += 1
 	var hs_ok: bool = net_a.get_synced_peers() == [1002] and net_b.get_synced_peers() == [1001]
 	report.append(["ModNet handshake syncs two modded clients", hs_ok, "A_sees=%s B_sees=%s frames=%d" % [str(net_a.get_synced_peers()), str(net_b.get_synced_peers()), net_wait]])
+	var compatibility_wait := 0
+	while compatibility_wait < 240 and bool(net_a.get_peer_info(1002).get("compatibility_metadata", {}).get("legacy", true)):
+		await get_tree().process_frame
+		compatibility_wait += 1
+	var actual_peer: Dictionary = net_a.get_peer_info(1002)
+	actual_peer["id"] = 1002
+	var actual_status: Dictionary = menu._network.report_for_peer(actual_peer)
+	report.append(["compatibility status consumes validated loopback metadata", actual_status.complete
+		and actual_status.state in ["match", "unknown"] and !actual_status.actionable, str(actual_status.state)])
+	var altered_peer := actual_peer.duplicate(true)
+	altered_peer.mods.append("user_loopback_missing")
+	altered_peer.compatibility_metadata.versions["user_loopback_missing"] = "1.0.0"
+	net_a._send_hello(1002, "hi", altered_peer.mods, altered_peer.caps)
+	for i in 8: await get_tree().process_frame
+	var received_peer: Dictionary = net_b.get_peer_info(1001)
+	received_peer["id"] = 1001
+	var received_status: Dictionary = menu._network.report_for_peer(received_peer)
+	var received_missing := false
+	for row in received_status.rows:
+		if row.id == "user_loopback_missing": received_missing = row.kind == "missing"
+	report.append(["changed validated peer inventory reaches Missing Mods", received_status.complete
+		and received_status.actionable and received_missing, str(received_status.state)])
+	net_a._send_hello(1002, "hi", net_a._advertised_mods(), net_a._local_caps())
+	for i in 8: await get_tree().process_frame
+	var restored_peer: Dictionary = net_b.get_peer_info(1001)
+	var restored_status: Dictionary = menu._network.report_for_peer(restored_peer)
+	report.append(["restored validated peer inventory clears missing state", restored_status.complete
+		and !restored_status.actionable, str(restored_status.state)])
 	# Character Core v2 fit caps ride the ModNet hello and gate proxy collision by full peer agreement
 	var fit_cap: String = str(char_v2_entry.get("cap", ""))
 	var fit_owner: String = "user_selftest_chars"
