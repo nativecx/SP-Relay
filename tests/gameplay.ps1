@@ -47,7 +47,10 @@ function Invoke-GameplayTest([string]$Name, [string]$RunProfile, [string]$UserAr
         $env:APPDATA = $RunProfile
         $env:LOCALAPPDATA = $RunProfile
         $env:SP_RELAY_TEST_PROFILE = $RunProfile.Replace('\', '/')
-        $arguments = '--headless --main-pack Standard_Procedures.pck --log-file "' + $log + '" -- ' + $UserArgs
+        # Keep headless tests from running unbounded frames while the game loads
+        # resources in the background. Benchmarks retain their own timing setup.
+        $frameLimit = if ($Name -eq 'benchmark') { '' } else { '--max-fps 60 ' }
+        $arguments = '--headless ' + $frameLimit + '--main-pack Standard_Procedures.pck --log-file "' + $log + '" -- ' + $UserArgs
         $process = Start-Process -FilePath "$game/godot.exe" -WorkingDirectory $game -WindowStyle Hidden -PassThru -ArgumentList $arguments
         if (!$process.WaitForExit(180000)) {
             $process.Kill()
